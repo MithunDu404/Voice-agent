@@ -1,0 +1,23 @@
+/* SayIt */
+
+.va-sayit {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.va-sayit-status {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--va-muted);
+}
+
+.va-sayit-interim {
+  color: var(--va-ink-2);
+}

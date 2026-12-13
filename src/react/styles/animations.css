@@ -1,0 +1,54 @@
+/* Animations */
+
+@keyframes va-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 1;
+  }
+}
+
+@keyframes va-turn-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: var(--va-turn-opacity, 1);
+    transform: translateY(0);
+  }
+}
+
+@keyframes va-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: var(--va-turn-opacity, 1);
+  }
+}
+
+@keyframes va-float-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .va-root *,
+  .va-root *::before,
+  .va-root *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,172 @@
+/* FloatingVoice */
+
+.va-float-anchor {
+  position: fixed;
+  z-index: 60;
+}
+
+.va-float-orb-wrap {
+  position: relative;
+  transform-origin: bottom right;
+  animation: va-float-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.va-float-card {
+  width: min(352px, calc(100vw - 16px));
+  border-radius: 22px;
+  border: 1px solid var(--va-border);
+  background: var(--va-card);
+  box-shadow: var(--va-shadow);
+  transform-origin: bottom right;
+  animation: va-float-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.va-reduced .va-float-orb-wrap,
+.va-reduced .va-float-card {
+  animation-name: va-fade-in;
+}
+
+.va-float-orb {
+  display: grid;
+  width: 56px;
+  height: 56px;
+  place-items: center;
+  cursor: grab;
+  touch-action: none;
+  border-radius: 9999px;
+  border: 1px solid var(--va-border);
+  background: var(--va-card);
+  box-shadow: var(--va-shadow);
+  user-select: none;
+  padding: 0;
+}
+
+.va-float-orb:active {
+  cursor: grabbing;
+}
+
+.va-float-badge {
+  pointer-events: none;
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 9999px;
+  border: 2px solid var(--va-card);
+  background: var(--va-ink);
+  color: var(--va-card);
+}
+
+.va-float-badge-error {
+  background: var(--va-error);
+  color: var(--va-on-accent);
+}
+
+.va-float-head {
+  display: flex;
+  cursor: grab;
+  touch-action: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  user-select: none;
+}
+
+.va-float-head:active {
+  cursor: grabbing;
+}
+
+.va-float-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.va-float-title {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  line-height: 1.25;
+  font-weight: 600;
+  color: var(--va-ink);
+}
+
+.va-float-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--va-muted);
+}
+
+.va-float-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.va-float-end {
+  margin-left: 4px;
+}
+
+.va-float-caption-box {
+  margin: 0 8px 8px;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  border-radius: 14px;
+  background: var(--va-bg);
+  padding: 8px 4px 8px 12px;
+}
+
+.va-float-caption {
+  margin: 0;
+  min-height: 1.4em;
+  flex: 1;
+  font-size: 13.5px;
+  line-height: 1.375;
+  color: var(--va-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.va-float-caption-hearing {
+  color: var(--va-ink-2);
+  font-style: italic;
+}
+
+.va-float-caption-error {
+  color: var(--va-error-ink);
+}
+
+.va-float-caption-who {
+  margin-right: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--va-ink-2);
+  font-style: normal;
+}
+
+.va-float-caption-hidden {
+  margin: 0;
+  flex: 1;
+  align-self: center;
+  font-size: 12.5px;
+  color: var(--va-muted);
+}
+
+.va-float-retry {
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.va-float-toggle {
+  flex-shrink: 0;
+  margin-top: -4px;
+  margin-bottom: -4px;
+}

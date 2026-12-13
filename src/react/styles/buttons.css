@@ -1,0 +1,111 @@
+/* Buttons */
+
+.va-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--va-radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--va-ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+}
+
+.va-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.va-btn:focus-visible,
+.va-seg-btn:focus-visible,
+.va-float-orb:focus-visible,
+.va-select:focus-visible,
+.va-range:focus-visible {
+  outline: 2px solid var(--va-speak);
+  outline-offset: 2px;
+}
+
+.va-btn-sm {
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.va-btn-lg {
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+.va-btn-icon {
+  width: 36px;
+  min-width: 36px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.va-btn-lg.va-btn-icon {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+.va-btn-round {
+  border-radius: 9999px;
+}
+
+.va-btn-primary {
+  background: var(--va-ink);
+  color: var(--va-card);
+  border-color: var(--va-ink);
+}
+
+.va-btn-secondary {
+  background: var(--va-card);
+  color: var(--va-ink);
+  border-color: var(--va-border);
+}
+
+.va-btn-secondary:hover:not(:disabled) {
+  border-color: var(--va-border-strong);
+}
+
+.va-btn-quiet {
+  background: transparent;
+  color: var(--va-ink-2);
+}
+
+.va-btn-quiet:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--va-ink) 6%, transparent);
+  color: var(--va-ink);
+}
+
+.va-btn-danger {
+  background: var(--va-error-tint);
+  color: var(--va-error-ink);
+  border-color: transparent;
+}
+
+.va-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--va-error) 22%, var(--va-card));
+}
+
+.va-btn-active {
+  background: var(--va-card);
+  border-color: var(--va-speak);
+  color: var(--va-speak);
+}

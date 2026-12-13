@@ -1,0 +1,131 @@
+/* ---- Notices, push-to-talk, first-run explainer ---- */
+.va-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--va-radius);
+  border: 1px solid var(--va-border);
+  background: color-mix(in srgb, var(--va-speak) 8%, var(--va-card));
+  color: var(--va-ink);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.va-notice-warn {
+  background: color-mix(in srgb, var(--va-think) 10%, var(--va-card));
+  border-color: color-mix(in srgb, var(--va-think) 35%, var(--va-border));
+}
+.va-float-notice {
+  margin: 0 0 8px;
+}
+.va-float-notice .va-notice {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+
+.va-btn-hold {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.va-btn-hold.va-btn-holding,
+.va-btn-hold:active {
+  background: var(--va-hear);
+  border-color: var(--va-hear);
+  color: var(--va-on-accent);
+}
+
+.va-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+.va-intro-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--va-ink);
+}
+.va-intro-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--va-ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.va-intro-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ---- Hold, unavailable talk ---- */
+.va-btn-paused {
+  background: var(--va-think);
+  border-color: var(--va-think);
+  color: var(--va-on-accent);
+}
+.va-btn-paused:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.va-btn-unavailable {
+  opacity: 0.55;
+  cursor: help;
+}
+.va-btn-unavailable:hover {
+  opacity: 0.8;
+}
+.va-chat-md {
+  white-space: normal;
+}
+.va-md > * {
+  margin: 0;
+}
+.va-md > * + * {
+  margin-top: 8px;
+}
+.va-md-list {
+  padding-left: 20px;
+}
+.va-md-list li + li {
+  margin-top: 2px;
+}
+.va-md a {
+  color: var(--va-speak);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+.va-md-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--va-ink) 8%, transparent);
+}
+.va-md-pre {
+  overflow-x: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--va-ink) 8%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  white-space: pre;
+}
+.va-debug {
+  margin: 0 16px;
+  font:
+    12px / 1.4 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+  color: var(--va-ink-2);
+  text-align: center;
+}

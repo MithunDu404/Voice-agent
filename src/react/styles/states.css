@@ -1,0 +1,166 @@
+/* ---- States, stop, captions, confirmation, steps ---- */
+
+/* Hearing you: the state label turns green and the stage gets a ring, so it shows without motion too. */
+.va-stage-hearing .va-phase-label {
+  color: var(--va-hear);
+  font-weight: 600;
+}
+
+.va-stage-hearing .va-visual {
+  border-radius: 9999px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--va-hear) 35%, transparent);
+}
+
+.va-stage-muted .va-phase-label,
+.va-stage-error .va-phase-label {
+  color: var(--va-mute);
+  font-weight: 600;
+}
+
+.va-btn-mute-on {
+  background: var(--va-mute);
+  border-color: var(--va-mute);
+  color: var(--va-on-accent);
+}
+
+.va-btn-mute-on:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--va-mute) 88%, black);
+}
+
+.va-btn-cc {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.va-btn-cc[aria-pressed="false"] {
+  text-decoration: line-through;
+  color: var(--va-muted);
+}
+
+.va-btn-stop:disabled {
+  opacity: 0.4;
+}
+
+.va-btn-xs {
+  min-height: 22px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  border-radius: 9999px;
+}
+
+.va-step-running {
+  border-style: dashed;
+  color: var(--va-ink-2);
+}
+
+.va-step-waiting {
+  border-color: var(--va-think);
+  color: var(--va-ink);
+}
+
+.va-step-q {
+  font-weight: 700;
+  color: var(--va-think);
+}
+
+.va-step-failed {
+  border-color: var(--va-error-tint);
+  background: var(--va-error-tint);
+  color: var(--va-error-ink);
+}
+
+.va-step-undone {
+  color: var(--va-muted);
+  text-decoration: line-through;
+}
+
+.va-step-undo {
+  margin-left: 2px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.va-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  border: 2px solid var(--va-border);
+  border-top-color: var(--va-ink-2);
+  animation: va-spin 800ms linear infinite;
+}
+
+@keyframes va-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.va-reduced .va-spinner {
+  animation: none;
+  border-top-color: var(--va-border);
+  background: var(--va-border);
+}
+
+.va-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 16px;
+  border-radius: var(--va-radius);
+  border: 1px solid var(--va-think);
+  background: color-mix(in srgb, var(--va-think) 7%, var(--va-card));
+  padding: 10px 12px;
+}
+
+.va-chat-thread .va-confirm {
+  margin: 4px 0 0;
+}
+
+.va-confirm-q {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--va-ink);
+}
+
+.va-confirm-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--va-muted);
+}
+
+.va-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.va-float-confirm .va-confirm {
+  margin: 0 10px 8px;
+}
+
+.va-panel-title:focus {
+  outline: none;
+}
+
+.va-panel-title:focus-visible {
+  outline: 2px solid var(--va-speak);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.va-badge {
+  display: inline-block;
+  margin-left: 6px;
+  border-radius: 9999px;
+  border: 1px solid var(--va-border);
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--va-ink-2);
+  vertical-align: 1px;
+}

@@ -1,0 +1,123 @@
+/*
+ * Standalone styling for voice-agent React components.
+ * Apps restyle by overriding the --va-* tokens on :root (or on any ancestor of the widget),
+ * or switch themes with [data-theme="dark"] / [data-theme="light"].
+ */
+
+:root {
+  --va-ink: #111827;
+  --va-ink-2: #4b5563;
+  --va-muted: #6b7280;
+  --va-bg: #f3f4f6;
+  --va-card: #ffffff;
+  --va-border: #e5e7eb;
+  --va-border-strong: #9ca3af;
+  --va-speak: #2563eb;
+  --va-think: #7c3aed;
+  --va-hear: #047857;
+  --va-mute: #dc2626;
+  --va-error: #dc2626;
+  --va-error-ink: #b91c1c;
+  --va-error-tint: rgba(220, 38, 38, 0.1);
+  --va-on-accent: #ffffff;
+  --va-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 4px 10px -4px rgba(0, 0, 0, 0.08);
+  --va-radius: 12px;
+  --va-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --va-ink: #f3f4f6;
+    --va-ink-2: #d1d5db;
+    --va-muted: #9ca3af;
+    --va-bg: #111827;
+    --va-card: #1f2937;
+    --va-border: #374151;
+    --va-border-strong: #6b7280;
+    --va-speak: #60a5fa;
+    --va-think: #a78bfa;
+    --va-hear: #34d399;
+    --va-mute: #f87171;
+    --va-error: #ef4444;
+    --va-error-ink: #fca5a5;
+    --va-error-tint: rgba(248, 113, 113, 0.16);
+    --va-on-accent: #ffffff;
+    --va-shadow: 0 12px 28px -5px rgba(0, 0, 0, 0.45), 0 4px 10px -4px rgba(0, 0, 0, 0.3);
+  }
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --va-ink: #f3f4f6;
+  --va-ink-2: #d1d5db;
+  --va-muted: #9ca3af;
+  --va-bg: #111827;
+  --va-card: #1f2937;
+  --va-border: #374151;
+  --va-border-strong: #6b7280;
+  --va-speak: #60a5fa;
+  --va-think: #a78bfa;
+  --va-hear: #34d399;
+  --va-mute: #f87171;
+  --va-error: #ef4444;
+  --va-error-ink: #fca5a5;
+  --va-error-tint: rgba(248, 113, 113, 0.16);
+  --va-on-accent: #ffffff;
+  --va-shadow: 0 12px 28px -5px rgba(0, 0, 0, 0.45), 0 4px 10px -4px rgba(0, 0, 0, 0.3);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --va-ink: #111827;
+  --va-ink-2: #4b5563;
+  --va-muted: #6b7280;
+  --va-bg: #f3f4f6;
+  --va-card: #ffffff;
+  --va-border: #e5e7eb;
+  --va-border-strong: #9ca3af;
+  --va-speak: #2563eb;
+  --va-think: #7c3aed;
+  --va-hear: #047857;
+  --va-mute: #dc2626;
+  --va-error: #dc2626;
+  --va-error-ink: #b91c1c;
+  --va-error-tint: rgba(220, 38, 38, 0.1);
+  --va-on-accent: #ffffff;
+  --va-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 4px 10px -4px rgba(0, 0, 0, 0.08);
+}
+
+.va-root {
+  box-sizing: border-box;
+  font-family: var(--va-font);
+  color: var(--va-ink);
+}
+
+.va-root *,
+.va-root *::before,
+.va-root *::after {
+  box-sizing: border-box;
+}
+
+.va-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.va-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.va-fill-current {
+  fill: currentColor;
+}
+
+.va-text-error {
+  color: var(--va-error-ink);
+}

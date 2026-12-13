@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.cache/
+.env.local
+.env*.local
+demo/node_modules/
+demo/dist/
+demo/.cache/
+
+# Test runs
+.vitest/

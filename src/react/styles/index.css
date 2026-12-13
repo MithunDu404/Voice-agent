@@ -1,0 +1,14 @@
+/* The order matters: later files override earlier ones. scripts/build-css.mjs joins them into dist/react/styles.css. */
+@import "./tokens.css";
+@import "./buttons.css";
+@import "./visuals.css";
+@import "./voice-live.css";
+@import "./voice-strip.css";
+@import "./floating-voice.css";
+@import "./voice-chooser.css";
+@import "./say-it.css";
+@import "./animations.css";
+@import "./widget.css";
+@import "./states.css";
+@import "./notices.css";
+@import "./settings.css";

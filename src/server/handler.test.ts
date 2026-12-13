@@ -1,0 +1,150 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { updateSettings } from '../core/app/settings.ts';
+import { DEFAULT_VOICE, DEFAULT_VOICE_FOR } from '../core/speech/voices.ts';
+import { createVoiceAgentHandler, optionsFromEnv } from './handler.ts';
+
+const url = (p: string) => `http://localhost:5173${p}`;
+const post = (p: string, body: unknown, headers: Record<string, string> = {}) =>
+  new Request(url(p), { method: 'POST', headers: { 'content-type': 'application/json', host: 'localhost:5173', ...headers }, body: JSON.stringify(body) });
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  updateSettings({ apiKey: '', deepgramKey: '', sarvamKey: '' });
+});
+
+describe('voice agent server', () => {
+  const h = createVoiceAgentHandler({ openrouterKey: 'or', deepgramKey: '', sarvamKey: 'sv' });
+
+  it('reports what it can do, and which chat models it passes on', async () => {
+    const r = await h(new Request(url('/api/voice-agent/status')));
+    expect(await r!.json()).toEqual({ chat: true, stt: false, tts: true, models: ['deepseek/deepseek-v4.1-flash'] });
+    const none = await createVoiceAgentHandler({})(new Request(url('/api/voice-agent/status')));
+    expect(await none!.json()).toEqual({ chat: false, stt: false, tts: false, models: [] });
+  });
+
+  it("leaves other paths alone, including the app's own /status", async () => {
+    expect(await h(new Request(url('/status')))).toBeNull();
+    expect(await h(new Request(url('/api/other/chat')))).toBeNull();
+    expect(await h(new Request(url('/api/voice-agent/nope')))).toBeNull();
+  });
+
+  it('works under a sub-path and a custom base', async () => {
+    expect(await h(new Request(url('/myapp/api/voice-agent/status')))).not.toBeNull();
+    const custom = createVoiceAgentHandler({ basePath: '/voice/' });
+    expect(await custom(new Request(url('/voice/status')))).not.toBeNull();
+    expect(await custom(new Request(url('/api/voice-agent/status')))).toBeNull();
+  });
+
+  it('refuses requests from other websites', async () => {
+    const a = await h(post('/api/voice-agent/chat', {}, { 'sec-fetch-site': 'cross-site' }));
+    expect(a!.status).toBe(403);
+    const b = await h(post('/api/voice-agent/chat', {}, { origin: 'https://evil.example' }));
+    expect(b!.status).toBe(403);
+  });
+
+  it('says plainly when a key is missing', async () => {
+    const r = await h(post('/api/voice-agent/stt-token', {}));
+    expect(r!.status).toBe(503);
+    expect((await r!.json()).error.message).toMatch(/DEEPGRAM_API_KEY/);
+  });
+
+  it('only allows the listed models, and caps the answer length', async () => {
+    const bad = await h(post('/api/voice-agent/chat', { model: 'openai/gpt-9', messages: [] }));
+    expect(bad!.status).toBe(400);
+    const spy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const ok = await h(post('/api/voice-agent/chat', { model: 'deepseek/deepseek-v4.1-flash', messages: [], max_tokens: 99999 }));
+    expect(ok!.status).toBe(200);
+    await ok!.text();
+    const sent = JSON.parse(String((spy.mock.calls[0][1] as RequestInit).body));
+    expect(sent.max_tokens).toBe(2400);
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({ authorization: 'Bearer or' });
+  });
+
+  it("passes any model on with allowedModels ['*']", async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('data: [DONE]\n\n', { status: 200 }));
+    const any = createVoiceAgentHandler({ openrouterKey: 'or', allowedModels: ['*'] });
+    const r = await any(post('/api/voice-agent/chat', { model: 'google/gemini-4-neon', messages: [] }));
+    expect(r!.status).toBe(200);
+    await r!.text();
+    expect(optionsFromEnv({ VOICE_AGENT_MODELS: '*' }).allowedModels).toEqual(['*']);
+  });
+
+  it('only speaks with its own voices and keeps text short', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array([1, 2]), { status: 200 }));
+    const r = await h(post('/api/voice-agent/tts', { text: 'x'.repeat(5000), voice: 'not-a-voice' }));
+    expect(r!.status).toBe(200);
+    const [, init] = spy.mock.calls[0] as [string, RequestInit];
+    const sent = JSON.parse(String(init.body));
+    expect(sent.speaker).toBe(DEFAULT_VOICE);
+    expect(sent.text.length).toBe(600);
+  });
+
+  it('reads the usual environment variables', () => {
+    const o = optionsFromEnv({ OPENROUTER_API_KEY: 'a', DEEPGRAM_API_KEY: 'b', SARVAM_API_KEY: 'c', VOICE_AGENT_MODELS: 'x/y, z/w' });
+    expect(o).toMatchObject({ openrouterKey: 'a', deepgramKey: 'b', sarvamKey: 'c', allowedModels: ['x/y', 'z/w'] });
+  });
+});
+
+const sarvamPost = (body: unknown) =>
+  new Request('http://localhost:5199/api/voice-agent/tts', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', host: 'localhost:5199' },
+    body: JSON.stringify(body),
+  });
+const pcm = () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { 'content-type': 'audio/pcm' } });
+
+describe('server /tts with Sarvam', () => {
+  it("sends the chosen model, voice and sound to Sarvam's stream with the key in its header", async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(pcm());
+    const h = createVoiceAgentHandler({ sarvamKey: 'sv' });
+    const r = await h(
+      sarvamPost({
+        text: 'Hello there.',
+        model: 'bulbul:v3',
+        voice: 'ritu',
+        speed: 1.2,
+        pitch: 0.1,
+        loudness: 1.5,
+        expressive: 0.3,
+        preprocess: true,
+        lang: 'en',
+      }),
+    );
+    expect(r!.status).toBe(200);
+    const [url, init] = spy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.sarvam.ai/text-to-speech/stream');
+    expect(init.headers).toMatchObject({ 'api-subscription-key': 'sv' });
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      model: 'bulbul:v3',
+      speaker: 'ritu',
+      language_code: 'en-IN',
+      pace: 1.2,
+      pitch: 0.1,
+      loudness: 1.5,
+      temperature: 0.3,
+      enable_preprocessing: true,
+    });
+  });
+
+  it("swaps a voice of the other model (or an old ElevenLabs id) for the model's first voice", async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(pcm());
+    const h = createVoiceAgentHandler({ sarvamKey: 'sv' });
+    await h(sarvamPost({ text: 'Hi.', model: 'bulbul:v3', voice: 'ritu_en_edtech' }));
+    await h(sarvamPost({ text: 'Hi.', voice: 'OZ0L6eISlOejga3XjDFt' }));
+    expect(JSON.parse(String((spy.mock.calls[0][1] as RequestInit).body)).speaker).toBe(DEFAULT_VOICE_FOR['bulbul:v3']);
+    expect(JSON.parse(String((spy.mock.calls[1][1] as RequestInit).body))).toMatchObject({ model: 'bulbul:v4-flash', speaker: DEFAULT_VOICE });
+  });
+
+  it('says plainly when there is no Sarvam key', async () => {
+    const r = await createVoiceAgentHandler({})(sarvamPost({ text: 'Hi.' }));
+    expect(r!.status).toBe(503);
+    expect((await r!.json()).error.message).toMatch(/SARVAM_API_KEY/);
+  });
+
+  it('reads SARVAM_API_KEY from the environment', () => {
+    expect(optionsFromEnv({ SARVAM_API_KEY: 'x' }).sarvamKey).toBe('x');
+  });
+});

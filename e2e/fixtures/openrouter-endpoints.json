@@ -1,0 +1,234 @@
+{
+  "data": {
+    "endpoints": [
+      {
+        "provider_name": "Baidu",
+        "quantization": "fp8",
+        "pricing": {
+          "prompt": "0.0000000498",
+          "completion": "0.0000001992"
+        },
+        "context_length": 1048576,
+        "uptime_last_30m": 100,
+        "supported_parameters": [
+          "reasoning",
+          "include_reasoning",
+          "temperature",
+          "top_p",
+          "max_tokens",
+          "stop",
+          "response_format",
+          "structured_outputs",
+          "tools",
+          "tool_choice",
+          "reasoning_effort"
+        ]
+      },
+      {
+        "provider_name": "Wafer",
+        "quantization": "mxfp4",
+        "pricing": {
+          "prompt": "0.00000005",
+          "completion": "0.00000048"
+        },
+        "context_length": 1048576,
+        "uptime_last_30m": 100,
+        "supported_parameters": [
+          "reasoning",
+          "include_reasoning",
+          "temperature",
+          "top_p",
+          "top_k",
+          "min_p",
+          "frequency_penalty",
+          "presence_penalty",
+          "repetition_penalty",
+          "stop",
+          "seed",
+          "max_tokens",
+          "logit_bias",
+          "response_format",
+          "structured_outputs",
+          "tools",
+          "tool_choice",
+          "reasoning_effort"
+        ]
+      },
+      {
+        "provider_name": "InferenceNet",
+        "quantization": "fp8",
+        "pricing": {
+          "prompt": "0.000000103",
+          "completion": "0.0000006"
+        },
+        "context_length": 1040000,
+        "uptime_last_30m": 90,
+        "supported_parameters": [
+          "reasoning",
+          "include_reasoning",
+          "max_tokens",
+          "temperature",
+          "top_p",
+          "stop",
+          "frequency_penalty",
+          "presence_penalty",
+          "seed",
+          "top_k",
+          "min_p",
+          "logit_bias",
+          "response_format",
+          "structured_outputs",
+          "tools",
+          "tool_choice",
+          "repetition_penalty",
+          "reasoning_effort"
+        ]
+      },
+      {
+        "provider_name": "InferenceNet",
+        "quantization": "fp8",
+        "pricing": {
+          "prompt": "0.000000103",
+          "completion": "0.0000006"
+        },
+        "context_length": 1040000,
+        "uptime_last_30m": 90,
+        "supported_parameters": [
+          "reasoning",
+          "include_reasoning",
+          "max_tokens",
+          "temperature",
+          "top_p",
+          "stop",
+          "frequency_penalty",
+          "presence_penalty",
+          "seed",
+          "top_k",
+          "min_p",
+          "logit_bias",
+          "response_format",
+          "structured_outputs",
+          "tools",
+          "tool_choice",
+          "repetition_penalty",
+          "reasoning_effort"
+        ]
+      },
+      {
+        "provider_name": "DeepInfra",
+        "quantization": "fp8",
+        "pricing": {
+          "prompt": "0.000000112",
+          "completion": "0.000000336"
+        },
+        "context_length": 1048576,
+        "uptime_last_30m": 100,
+        "supported_parameters": [
+          "reasoning",
+          "include_reasoning",
+          "max_tokens",
+          "temperature",
+          "top_p",
+          "stop",
+          "frequency_penalty",
+          "presence_penalty",
+          "repetition_penalty",
+          "top_k",
+          "seed",
+          "min_p",
+          "logit_bias",
+          "response_format",
+          "structured_outputs",
+          "tools",
+          "tool_choice",
+          "reasoning_effort"
+        ]
+      },
+      {
+        "provider_name": "River",
+        "quantization": "unknown",
+        "pricing": {
+          "prompt": "0.00000012",
+          "completion": "0.00000048"
+        },
+        "context_length": 1048576,
+        "uptime_last_30m": 100,
+        "supported_parameters": [
+          "reasoning",
+          "include_reasoning",
+          "response_format",
+          "structured_outputs",
+          "tools",
+          "tool_choice",
+          "logprobs",
+          "top_logprobs",
+          "temperature",
+          "top_p",
+          "top_k",
+          "seed",
+          "max_tokens",
+          "stop",
+          "reasoning_effort"
+        ]
+      },
+      {
+        "provider_name": "Relace",
+        "quantization": "fp4",
+        "pricing": {
+          "prompt": "0.00000012",
+          "completion": "0.0000005"
+        },
+        "context_length": 1048576,
+        "uptime_last_30m": 100,
+        "supported_parameters": [
+          "reasoning",
+          "include_reasoning",
+          "temperature",
+          "top_p",
+          "top_k",
+          "min_p",
+          "stop",
+          "max_tokens",
+          "logit_bias",
+          "frequency_penalty",
+          "presence_penalty",
+          "repetition_penalty",
+          "tools",
+          "tool_choice",
+          "response_format",
+          "structured_outputs",
+          "reasoning_effort"
+        ]
+      },
+      {
+        "provider_name": "Reka",
+        "quantization": "unknown",
+        "pricing": {
+          "prompt": "0.00000012",
+          "completion": "0.00000064"
+        },
+        "context_length": 1048576,
+        "uptime_last_30m": 60,
+        "supported_parameters": [
+          "reasoning",
+          "include_reasoning",
+          "response_format",
+          "structured_outputs",
+          "tools",
+          "tool_choice",
+          "logprobs",
+          "top_logprobs",
+          "temperature",
+          "top_p",
+          "top_k",
+          "max_tokens",
+          "stop",
+          "seed",
+          "frequency_penalty",
+          "presence_penalty",
+          "reasoning_effort"
+        ]
+      }
+    ]
+  }
+}

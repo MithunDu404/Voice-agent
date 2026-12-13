@@ -1,0 +1,22 @@
+/* Orb & Visual */
+
+.va-orb-wrap {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.va-orb {
+  border-radius: 9999px;
+  transition: background-color 300ms ease;
+}
+
+.va-orb-breathe {
+  animation: va-breathe 1.8s ease-in-out infinite;
+}
+
+.va-visual {
+  display: block;
+  flex-shrink: 0;
+}

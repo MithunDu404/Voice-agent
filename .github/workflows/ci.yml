@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Lint and format
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit and browser tests
+        run: npm test
+      - name: Build and package checks
+        run: npm run check:package
+      - name: End-to-end test (demo app, all services mocked)
+        run: npx vitest run --project e2e
+      - name: Demo builds
+        run: npm run build -w demo
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-screenshots
+          path: .vitest/
+          if-no-files-found: ignore

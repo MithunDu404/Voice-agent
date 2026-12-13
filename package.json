@@ -1,0 +1,96 @@
+{
+  "name": "voice-agent",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "demo"
+  ],
+  "description": "A talking agent for any web app: Deepgram hears, an OpenRouter model answers with your app's tools, Sarvam speaks. English and Hindi, interruptions, cost tracking.",
+  "license": "MIT",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "files": [
+    "dist",
+    "skill",
+    "README.md",
+    "docs"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
+    },
+    "./react": {
+      "types": "./dist/react/index.d.ts",
+      "import": "./dist/react/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js"
+    },
+    "./vite": {
+      "types": "./dist/server/vite.d.ts",
+      "import": "./dist/server/vite.js"
+    },
+    "./next": {
+      "types": "./dist/server/next.d.ts",
+      "import": "./dist/server/next.js"
+    },
+    "./styles.css": "./dist/react/styles.css"
+  },
+  "scripts": {
+    "build": "node scripts/clean.mjs && tsc -p tsconfig.build.json && node scripts/build-css.mjs",
+    "dev": "tsc -p tsconfig.build.json --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "node scripts/lint.mjs",
+    "lint:fix": "node scripts/lint.mjs --write",
+    "test": "vitest run --project unit --project browser",
+    "test:unit": "vitest run --project unit",
+    "test:browser": "vitest run --project browser",
+    "test:e2e": "npm run build && vitest run --project e2e",
+    "check:package": "npm run build && publint && attw --pack . --profile esm-only --exclude-entrypoints ./styles.css",
+    "check": "npm run typecheck && npm test && npm run check:package && vitest run --project e2e",
+    "demo": "npm run build && npm run dev -w demo",
+    "install-skill": "node scripts/install-skill.mjs",
+    "clean": "node scripts/clean.mjs",
+    "lint:native": "biome check ."
+  },
+  "peerDependencies": {
+    "react": ">=18.3",
+    "react-dom": ">=18.3",
+    "vite": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@biomejs/biome": "^2.6.10",
+    "@biomejs/js-api": "^6.1.0",
+    "@biomejs/wasm-nodejs": "^2.6.10",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitest/browser-playwright": "^5.1.2",
+    "playwright": "^1.65.2",
+    "publint": "^0.3.25",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.1"
+  }
+}

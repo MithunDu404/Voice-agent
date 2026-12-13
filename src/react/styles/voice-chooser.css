@@ -1,0 +1,206 @@
+/* VoiceChooser */
+
+.va-chooser {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.va-chooser-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.va-chooser-legend {
+  margin-bottom: 4px;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--va-ink);
+}
+
+.va-chooser-chosen {
+  font-weight: 400;
+  color: var(--va-muted);
+}
+
+.va-chooser-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.va-seg {
+  display: inline-flex;
+  align-self: flex-start;
+  border-radius: 8px;
+  border: 1px solid var(--va-border);
+  padding: 2px;
+  gap: 2px;
+}
+
+.va-seg-btn {
+  min-height: 36px;
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: transparent;
+  color: var(--va-ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.va-seg-btn-on {
+  background: var(--va-ink);
+  color: var(--va-card);
+}
+
+.va-chooser-grid {
+  display: grid;
+  gap: 6px;
+}
+
+.va-chooser-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--va-radius);
+  border: 1px solid var(--va-border);
+  padding: 8px 10px;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.va-chooser-row:hover {
+  border-color: var(--va-border-strong);
+}
+
+.va-chooser-row-on {
+  border-color: var(--va-speak);
+  background: color-mix(in srgb, var(--va-speak) 7%, transparent);
+}
+
+.va-chooser-row-on:hover {
+  border-color: var(--va-speak);
+}
+
+.va-chooser-radio {
+  display: flex;
+  min-width: 0;
+  min-height: 36px;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.va-voice-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.va-voice-name {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--va-ink);
+}
+
+.va-voice-meta {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--va-muted);
+}
+
+.va-voice-desc {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--va-ink-2);
+}
+
+.va-chooser-empty {
+  margin: 0;
+  padding: 8px 0;
+  font-size: 13px;
+  color: var(--va-muted);
+}
+
+.va-chooser-error {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.375;
+  font-weight: 500;
+  color: var(--va-error-ink);
+}
+
+.va-chooser-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.375;
+  color: var(--va-muted);
+}
+
+.va-chooser-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.va-chooser-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--va-ink);
+}
+
+.va-chooser-row-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.va-select {
+  min-height: 36px;
+  min-width: 0;
+  flex: 1;
+  border-radius: 8px;
+  border: 1px solid var(--va-border);
+  background: var(--va-card);
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 13.5px;
+  color: var(--va-ink);
+}
+
+.va-speed-val {
+  font-size: 13px;
+  color: var(--va-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.va-range {
+  width: 100%;
+  min-height: 36px;
+  accent-color: var(--va-speak);
+  cursor: pointer;
+}

@@ -1,0 +1,254 @@
+/* ---- The all-in-one widget: launcher, panel, written chat, settings ---- */
+
+.va-launcher {
+  position: fixed;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 60;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.va-launcher-right {
+  right: 16px;
+}
+.va-launcher-left {
+  left: 16px;
+}
+.va-launcher .va-btn {
+  min-height: 48px;
+  border-radius: 999px;
+  box-shadow: var(--va-shadow);
+}
+.va-launch-chat {
+  width: 48px;
+  padding: 0;
+  background: var(--va-card);
+  border-color: var(--va-border);
+}
+.va-launch-talk {
+  padding: 0 20px;
+  font-size: 15px;
+}
+
+.va-panel {
+  position: fixed;
+  z-index: 61;
+  top: 16px;
+  bottom: 16px;
+  width: min(420px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  background: var(--va-card);
+  color: var(--va-ink);
+  border: 1px solid var(--va-border);
+  border-radius: calc(var(--va-radius) + 4px);
+  box-shadow: var(--va-shadow);
+  overflow: hidden;
+}
+.va-panel-right {
+  right: 16px;
+}
+.va-panel-left {
+  left: 16px;
+}
+@media (max-width: 640px) {
+  .va-panel {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: min(88vh, 720px);
+    border-radius: calc(var(--va-radius) + 4px) calc(var(--va-radius) + 4px) 0 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+.va-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 10px 10px 16px;
+  border-bottom: 1px solid var(--va-border);
+}
+.va-panel-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.va-panel-tools {
+  display: flex;
+  gap: 2px;
+}
+.va-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.va-panel-body > .va-live,
+.va-panel-body > .va-settings {
+  padding: 16px;
+}
+
+.va-chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 16px;
+}
+.va-chat > .va-empty {
+  flex: 1;
+  margin: 0;
+  padding-top: 8px;
+}
+.va-chat-thread {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 0;
+}
+.va-chat-text {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.va-chat-user {
+  align-self: flex-end;
+  max-width: 88%;
+  padding: 8px 12px;
+  border-radius: var(--va-radius);
+  background: color-mix(in srgb, var(--va-ink) 6%, transparent);
+}
+.va-chat-agent {
+  max-width: 100%;
+}
+.va-chat-agent .va-step {
+  margin: 4px 0 0;
+}
+.va-chat-note,
+.va-muted-text {
+  color: var(--va-muted);
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+.va-chat-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.va-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 9px 12px;
+  border: 1px solid var(--va-border);
+  border-radius: var(--va-radius);
+  background: var(--va-card);
+  color: var(--va-ink);
+  font: inherit;
+  font-size: 14px;
+}
+.va-input:focus-visible {
+  outline: 2px solid var(--va-speak);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+.va-chat-input {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  max-height: 140px;
+  line-height: 1.4;
+}
+.va-chat-form .va-btn {
+  min-height: 40px;
+}
+
+.va-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 14px;
+}
+.va-set-toggle {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.va-set-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--va-speak);
+}
+.va-set-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.va-set-legend {
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.va-set-hint {
+  margin: 0;
+  color: var(--va-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-weight: 400;
+}
+.va-set-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.va-set-key {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+}
+.va-set-key-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+.va-set-ok {
+  color: var(--va-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.va-set-get {
+  font-size: 12.5px;
+  font-weight: 400;
+  margin-left: 8px;
+  text-decoration: underline;
+  color: inherit;
+}
+.va-set-cost {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
