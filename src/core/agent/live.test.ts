@@ -94,7 +94,7 @@ describe('a Gemini Live conversation', () => {
     live({ kind: 'turn', text: '' });
     live({ kind: 'said', text: ' Sales rose.' });
     live({ kind: 'done' });
-    expect(agent.state().turns.map((t) => t.text)).toEqual(['chart my sales', 'Here it is. Sales rose.']);
+    expect(agent.state().turns.map((t) => t.text)).toEqual(['chart my sales', 'Here it is.\n\nSales rose.']);
   });
 
   it('keeps one answer when Google ends its turn at the tool call, before the tool is done, and then speaks', async () => {
@@ -157,6 +157,20 @@ describe('a Gemini Live conversation', () => {
     await settle();
     expect(run).toHaveBeenCalledTimes(1);
     expect(agent.state().turns[1].steps?.[0]).toMatchObject({ status: 'done' });
+  });
+
+  it('puts what it says after a tool in a paragraph of its own', async () => {
+    const { agent, live } = liveAgent([{ name: 'add_entries', description: 'd', run: () => 'added' }]);
+    live({ kind: 'turn', text: 'add two' });
+    live({ kind: 'said', text: 'Sending them' });
+    live({ kind: 'said', text: ' now.' });
+    live({ kind: 'tools', calls: [{ id: 'c1', name: 'add_entries', args: {} }] });
+    live({ kind: 'done' });
+    await settle();
+    live({ kind: 'turn', text: '' });
+    live({ kind: 'said', text: 'Both were' });
+    live({ kind: 'said', text: ' added.' });
+    expect(agent.state().turns[1].text).toBe('Sending them now.\n\nBoth were added.');
   });
 
   it('stops a tool Google takes back and sends it no answer', async () => {

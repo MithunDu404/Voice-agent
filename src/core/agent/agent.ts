@@ -68,7 +68,7 @@ export class VoiceAgent {
   private nextId = 1;
   private bridgeTurn = 0;
   /** Gemini Live: the answer being given, and the action its turn may approve. */
-  private liveNow: { answerId: number; awaiting: AwaitingConfirm | null; ctrl: AbortController } | null = null;
+  private liveNow: { answerId: number; awaiting: AwaitingConfirm | null; ctrl: AbortController; more?: boolean } | null = null;
   /** Gemini Live: tool calls still running, so Google can take one back. */
   private liveCalls = new Map<string, AbortController>();
   /** Gemini Live: a typed question waiting for its answer. */
@@ -419,7 +419,7 @@ export class VoiceAgent {
         // More of the same answer, after a tool ran (Google speaks again when it has the result): carry on in it.
         // The user has said nothing yet, so a question it asked stays open.
         if (!e.text && !this.liveTyped && last?.role === 'assistant' && last.spoken) {
-          this.liveNow = { answerId: last.id, awaiting: null, ctrl: new AbortController() };
+          this.liveNow = { answerId: last.id, awaiting: null, ctrl: new AbortController(), more: true };
           this.abort = this.liveNow.ctrl;
           this.set({ turns: this.st.turns.map((t) => (t.id === last.id ? { ...t, pending: true } : t)), busy: true });
           return;
@@ -436,9 +436,18 @@ export class VoiceAgent {
         return;
       }
       case 'said': {
-        const id = this.liveNow?.answerId;
-        if (id === undefined) return;
-        this.set({ turns: this.st.turns.map((t) => (t.id === id ? { ...t, text: `${t.text}${e.text}`.replace(/^\s+/, '') } : t)) });
+        const n = this.liveNow;
+        if (!n || !e.text) return;
+        // What it says after a tool ran is a paragraph of its own, not glued to the sentence before.
+        const apart = n.more ? '\n\n' : '';
+        n.more = false;
+        this.set({
+          turns: this.st.turns.map((t) =>
+            t.id === n.answerId
+              ? { ...t, text: (apart && t.text.trim() ? `${t.text.trimEnd()}${apart}${e.text.trimStart()}` : `${t.text}${e.text}`).replace(/^\s+/, '') }
+              : t,
+          ),
+        });
         return;
       }
       case 'tools':
