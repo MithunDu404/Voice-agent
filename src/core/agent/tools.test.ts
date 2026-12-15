@@ -35,6 +35,25 @@ describe('slow tools in a spoken answer', () => {
 });
 
 describe('faster tool turns', () => {
+  it('shows the app a call while it is being written, and ends when the tool was the whole answer', async () => {
+    const piece = (args: string, name?: string) => ({
+      choices: [{ delta: { tool_calls: [{ index: 0, ...(name && { id: 'c9' }), function: { ...(name && { name }), arguments: args } }] } }],
+    });
+    const bodies = fakeServer([sse([piece('', 'draw'), piece('{"title":"A'), piece('pples"}')]), sse([words('More.')])]);
+    const drafts: string[] = [];
+    const ran: unknown[] = [];
+    const agent = new VoiceAgent({
+      system: 's',
+      onToolDraft: (d) => drafts.push(`${d.id} ${d.tool} ${d.args}`),
+      tools: [{ name: 'draw', description: 'x', run: (_a, ctx) => ran.push(ctx.callId), last: (_a, _r, ctx) => !ctx.spoken }],
+    });
+    await agent.ask('draw apples');
+    expect(drafts).toEqual(['c9 draw ', 'c9 draw {"title":"A', 'c9 draw {"title":"Apples"}']);
+    expect(ran).toEqual(['c9']);
+    expect(bodies).toHaveLength(1);
+    expect(agent.state().turns[1]).toMatchObject({ text: '', pending: false });
+  });
+
   it("says the tool's own reply at once, and lets the model add only what is left", async () => {
     const bodies = fakeServer([sse([toolCall('add_task', { title: 'Call mum' })]), sse([])]) as unknown as { messages: { role: string; content: string }[] }[];
     const agent = new VoiceAgent({

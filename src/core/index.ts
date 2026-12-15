@@ -7,6 +7,7 @@ export {
   BRIDGE_AFTER_MS,
   type Suggestion,
   type ToolContext,
+  type ToolDraft,
   type Turn,
   VoiceAgent,
   voiceSpeedTool,

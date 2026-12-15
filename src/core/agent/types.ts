@@ -24,12 +24,26 @@ export interface AgentTool<A = Record<string, unknown>, R = any> {
    * what else was asked for, if anything. Return undefined to leave it to the model. `lang` is the question's.
    */
   reply?: (args: A, result: R, lang: 'hi' | 'en') => string | undefined;
+  /**
+   * True when what it did is the whole answer. When that holds for every tool in a round, the answer ends there
+   * and the model is not asked again.
+   */
+  last?: (args: A, result: R, ctx: ToolContext) => boolean;
+}
+
+/** A tool call the model is still writing. `args` is the JSON so far, so it usually ends in the middle. */
+export interface ToolDraft {
+  id: string;
+  tool: string;
+  args: string;
 }
 
 export interface ToolContext {
   /** True when the question was spoken. */
   spoken: boolean;
   signal: AbortSignal;
+  /** The id its draft had, when the model made the call. */
+  callId?: string;
 }
 
 export interface AgentStep {
@@ -89,6 +103,8 @@ export interface AgentOptions {
   maxTokens?: { typed?: number; spoken?: number; tools?: number };
   /** Buttons on the voice screen. Pressing one is the same as saying it. */
   suggestions?: Suggestion[];
+  /** Called while the model writes a tool call, so the app can get ready or show what there is so far. */
+  onToolDraft?: (draft: ToolDraft) => void;
   /** Called after each finished answer. */
   onAnswer?: (turn: Turn) => void;
   /**

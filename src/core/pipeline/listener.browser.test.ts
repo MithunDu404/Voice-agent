@@ -175,6 +175,86 @@ describe('Listener with Flux', () => {
   });
 });
 
+const ticket = { provider: 'gemini', token: 'one-use', url: 'wss://gemini.example/ws', setup: { model: 'models/gemini-transcribe-live-1' } };
+
+describe('Listener with Gemini Transcribe Live', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/status')) return Response.json({ chat: true, stt: true, tts: true, models: ['*'] });
+        if (url.endsWith('/stt-token')) return Response.json(ticket);
+        return new Response('not found', { status: 404 });
+      }),
+    );
+  });
+
+  async function geminiListen(keyterms: string[] = []) {
+    const events = { onHearing: vi.fn(), onTurn: vi.fn(), onOpen: vi.fn(), onError: vi.fn(), onReconnecting: vi.fn() } satisfies ListenerEvents;
+    const l = new Listener(events, keyterms);
+    running.push(l);
+    await l.start();
+    const ws = await vi.waitFor(() => FakeSocket.all.at(-1)!);
+    await vi.waitFor(() => expect(ws.messages()[0]).toBe(JSON.stringify({ setup: ticket.setup })));
+    expect(events.onOpen).not.toHaveBeenCalled();
+    ws.reply({ setupComplete: {} });
+    expect(events.onOpen).toHaveBeenCalled();
+    return { l, events, ws };
+  }
+
+  it('opens with the one-use token and the setup the server wrote, and sends the key terms for it', async () => {
+    const { ws } = await geminiListen(['Kanban']);
+    expect(ws.url).toBe('wss://gemini.example/ws?access_token=one-use');
+    const asked = vi.mocked(fetch).mock.calls.find(([u]) => String(u).endsWith('/stt-token'))!;
+    expect(JSON.parse(String((asked[1] as RequestInit).body))).toEqual({ keyterms: ['Kanban'] });
+  });
+
+  it('sends the speech as base64 16 kHz PCM, then marks the end of the audio when the room goes quiet', async () => {
+    const { ws } = await geminiListen();
+    const end = JSON.stringify({ realtimeInput: { audioStreamEnd: true } });
+    await vi.waitFor(() => expect(ws.messages()).toContain(end), { timeout: 15_000, interval: 100 });
+    const audio = ws
+      .messages()
+      .filter((m) => m.includes('"audio"'))
+      .map((m) => JSON.parse(m).realtimeInput.audio);
+    expect(audio.length).toBeGreaterThan(10);
+    expect(audio[0].mimeType).toBe('audio/pcm;rate=16000');
+    expect(atob(audio[0].data).length).toBe(1280);
+    expect(ws.audio()).toEqual([]);
+  });
+
+  it('shows interim words, keeps each final stretch, and ends the turn after a short silence', async () => {
+    const { ws, events } = await geminiListen();
+    ws.reply({ serverContent: { interimInputTranscription: { text: 'kal ka' } } });
+    expect(events.onHearing).toHaveBeenLastCalledWith('kal ka');
+    ws.reply({ serverContent: { inputTranscription: { text: 'kal ka meeting' } } });
+    ws.reply({ serverContent: { inputTranscription: { text: 'cancel karo' } } });
+    expect(events.onHearing).toHaveBeenLastCalledWith('kal ka meeting cancel karo');
+    expect(events.onTurn).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(events.onTurn).toHaveBeenCalledWith('kal ka meeting cancel karo'), { timeout: 2000 });
+  });
+
+  it('opens a new session when Google says it is leaving, quietly, once no words are waiting', async () => {
+    const { ws, events } = await geminiListen();
+    ws.reply({ serverContent: { interimInputTranscription: { text: 'add milk' } } });
+    ws.reply({ goAway: { timeLeft: '5s' } });
+    expect(ws.readyState).toBe(FakeSocket.OPEN);
+    ws.reply({ serverContent: { inputTranscription: { text: 'add milk' } } });
+    await vi.waitFor(() => expect(events.onTurn).toHaveBeenCalledWith('add milk'), { timeout: 2000 });
+    expect(ws.readyState).toBe(FakeSocket.CLOSED);
+    await vi.waitFor(() => expect(FakeSocket.all.at(-1)).not.toBe(ws));
+    expect(events.onReconnecting).not.toHaveBeenCalled();
+  });
+
+  it('sends no Deepgram CloseStream on stop', async () => {
+    const { l, ws } = await geminiListen();
+    l.stop();
+    expect(ws.messages().some((m) => m.includes('CloseStream'))).toBe(false);
+    expect(ws.readyState).toBe(FakeSocket.CLOSED);
+  });
+});
+
 describe('Listener options', () => {
   it('uses the chosen Nova-3 language and wait, and leaves key terms out when they are off', async () => {
     updateSettings({ sttModel: 'nova-3', sttLanguage: 'en-IN', turnWait: 'quick', keyterms: false });

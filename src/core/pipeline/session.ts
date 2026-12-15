@@ -9,6 +9,7 @@ function cue(kind: Earcon) {
 import { voiceDebug } from '../app/config.ts';
 import { startTalkCost } from '../app/cost.ts';
 import { routes } from '../app/status.ts';
+import type { LiveEvent, LiveRequest } from '../providers/gemini-live.ts';
 import { Listener } from './listener.ts';
 import { SentenceSplitter } from './sentences.ts';
 import { Speaker } from './speaker.ts';
@@ -23,8 +24,15 @@ import { Speaker } from './speaker.ts';
  * Talking over the agent stops it at once. Its own voice coming back through the speakers is ignored by
  * comparing what was heard with what is being said.
  *
+ * With Gemini Live (start's `live`), one Google session hears, answers and speaks: its words and audio come
+ * through the listener, the user's turn is what it heard before it began to answer, and talking over it is
+ * noticed by Google itself (`interrupted`).
+ *
  * Framework-free. React uses it through useVoiceAgent(); anything else can subscribe() and read state().
  */
+
+/** What a Gemini Live session tells whoever answers. `turn` is the user's words, once the answer to them starts. */
+export type LiveAnswer = Extract<LiveEvent, { kind: 'said' | 'tools' | 'cancelled' | 'interrupted' | 'done' | 'usage' }> | { kind: 'turn'; text: string };
 
 /** Copies the user's voice settings onto a speaker. Changes apply from the next sentence. */
 export function applyVoiceSettings(sp: Speaker) {
@@ -141,6 +149,8 @@ export interface SessionHandlers {
   onTurn: (text: string, merge: boolean) => void;
   /** The user talked over the agent: stop writing the answer. */
   onInterrupt: () => void;
+  /** Gemini Live only. */
+  onLive?: (e: LiveAnswer) => void;
 }
 
 /** Voice failures in a row before answers go on as text only. */
@@ -241,6 +251,14 @@ export class VoiceSession {
   private quietTimer = 0;
   /** Voice failures in a row; a piece that sounds resets it. */
   private voiceFails = 0;
+  /** This conversation is with Gemini Live. */
+  private live = false;
+  /** Gemini Live: the user's final words since the last answer began. */
+  private liveHeard = '';
+  /** Gemini Live: the answer to the current turn has begun. */
+  private liveAnswer = false;
+  /** Gemini Live: the answer was stopped here; the rest of it that still arrives is dropped. */
+  private liveDrop = false;
 
   constructor(public handlers: SessionHandlers) {}
 
@@ -280,6 +298,7 @@ export class VoiceSession {
   }
 
   interrupt = () => {
+    if (this.live && this.liveAnswer) this.liveDrop = true;
     const wasThinking = this.phase === 'thinking' && !this.speaker?.speaking;
     this.cancelled = true;
     this.answerGen++;
@@ -355,10 +374,23 @@ export class VoiceSession {
     if (this.s.pauseSoon) this.set({ pauseSoon: false });
   };
 
-  /** Opens the microphone and the voice. `keyterms` are words the recognizer should expect (names, jargon). */
-  start = async (keyterms: string[] = []) => {
+  /** True while a Gemini Live conversation runs. */
+  isLive = () => this.live && this.isOn();
+
+  /** Gemini Live: sends a message to the session. False when it isn't open. */
+  sendLive = (message: string) => this.listener?.sendLive(message) ?? false;
+
+  /**
+   * Opens the microphone and the voice. `keyterms` are words the recognizer should expect (names, jargon).
+   * `live`: talk with Gemini Live instead; it gives what the page sends for each session.
+   */
+  start = async (keyterms: string[] = [], live?: () => Promise<LiveRequest>) => {
     if (this.phase !== 'off' && this.phase !== 'error') return;
     const gen = ++this.startGen;
+    this.live = Boolean(live);
+    this.liveHeard = '';
+    this.liveAnswer = false;
+    this.liveDrop = false;
     startTalkCost();
     this.lastActivity = Date.now();
     const st = getSettings();
@@ -476,6 +508,9 @@ export class VoiceSession {
         onReconnecting: () => {
           if (mine()) this.set({ reconnecting: true });
         },
+        onLive: (e) => {
+          if (mine()) this.onLive(e, speaker, listener);
+        },
         onError: (m) => {
           // An old conversation's microphone failing late must not end the one running now.
           if (!mine()) return;
@@ -484,6 +519,7 @@ export class VoiceSession {
         },
       },
       keyterms,
+      live,
     );
     this.listener = listener;
     this.cleanups.forEach((f) => f());
@@ -510,6 +546,58 @@ export class VoiceSession {
       this.set({ error: micMessage(e), phase: 'error' });
     }
   };
+
+  private onLive(e: LiveEvent, speaker: Speaker, listener: Listener) {
+    const answer = () => {
+      if (this.liveAnswer) return;
+      this.liveAnswer = true;
+      this.answering = true;
+      const text = this.liveHeard;
+      this.liveHeard = '';
+      const now = performance.now();
+      this.clock = { speechEnd: Math.min(now, listener.lastVoiceAt || now), turnEnd: now, toolMs: 0, toolRounds: 0 };
+      if (text) cue('end');
+      this.set({ heard: '', error: '', phase: speaker.speaking ? 'speaking' : 'thinking' });
+      this.handlers.onLive?.({ kind: 'turn', text });
+    };
+    const over = () => {
+      this.answering = false;
+      this.liveAnswer = false;
+      this.liveDrop = false;
+    };
+    switch (e.kind) {
+      case 'heard': {
+        if (!e.text.trim()) return;
+        this.lastActivity = Date.now();
+        if (e.final) this.liveHeard = `${this.liveHeard} ${e.text}`.trim();
+        this.set({ heard: e.final ? this.liveHeard : `${this.liveHeard} ${e.text}`.trim() });
+        if (!speaker.speaking) this.setPhase('hearing');
+        return;
+      }
+      case 'audio':
+        if (this.liveDrop) return;
+        answer();
+        if (!this.s.paused && !this.s.voiceOff) speaker.play(e.data);
+        return;
+      case 'said':
+      case 'tools':
+        if (this.liveDrop) return;
+        answer();
+        return this.handlers.onLive?.(e);
+      case 'interrupted':
+        speaker.stop();
+        over();
+        this.handlers.onLive?.(e);
+        return this.settle();
+      case 'done':
+        over();
+        this.handlers.onLive?.(e);
+        return this.settle();
+      case 'cancelled':
+      case 'usage':
+        return this.handlers.onLive?.(e);
+    }
+  }
 
   /** For an answer asked for in words (typed, a button, or a spoken turn). Feed it the text as it streams. */
   beginAnswer = (): AnswerSink => {

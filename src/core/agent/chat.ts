@@ -147,6 +147,8 @@ export interface StreamOptions {
   careful?: boolean;
   tools?: ToolSpec[];
   temperature?: number;
+  /** Gets each tool call as it grows. */
+  onToolCall?: (call: ToolCall) => void;
 }
 
 /**
@@ -248,6 +250,7 @@ export async function streamChat(messages: ChatMessage[], onText: (text: string)
             if (tc.id) c.id = tc.id;
             if (tc.function?.name) c.function.name += tc.function.name;
             if (tc.function?.arguments) c.function.arguments += tc.function.arguments;
+            if (c.function.name) opts.onToolCall?.(c);
           }
           const piece = j.choices?.[0]?.delta?.content;
           if (piece) {

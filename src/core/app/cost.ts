@@ -41,6 +41,12 @@ export function countListening(seconds: number, model: SttModelId, keyterms: boo
   later();
 }
 
+/** Seconds of microphone audio sent to Gemini Transcribe Live: free on Google's free tier, so counted but not priced. */
+export function countGeminiListening(seconds: number) {
+  pending.sttSeconds += seconds;
+  later();
+}
+
 /** Characters sent to be spoken with a model. A refused request is taken back with a negative count. */
 export function countSpeech(chars: number, model: TtsModel) {
   pending.ttsChars += chars;

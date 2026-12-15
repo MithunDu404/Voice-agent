@@ -41,6 +41,9 @@ export default defineConfig({
 OPENROUTER_API_KEY=...
 DEEPGRAM_API_KEY=...
 SARVAM_API_KEY=...
+# Optional, Google AI Studio: VOICE_AGENT_HEARING=gemini hears with Gemini Transcribe Live,
+# VOICE_AGENT_TALKING=live talks through Gemini Live (it hears, answers with your tools and speaks).
+GEMINI_API_KEY=...
 ```
 
 Somewhere in the app:
@@ -95,6 +98,7 @@ Optional settings:
 - `maxToolRounds`: default 4.
 - `maxHistory`: default 12.
 - `maxTokens`: `{ typed, spoken }`.
+- `onToolDraft({ id, tool, args })`: called while the model writes a tool call, with the JSON so far, so the app can show it growing. `id` is `ctx.callId` when the tool runs.
 - `onAnswer(turn)`: called after each finished answer.
 
 ## API
@@ -120,6 +124,7 @@ Optional settings:
 - Status: `probeServer()`, `routes()` and `voiceAvailable()`.
 - `streamChat(messages, onText, { tools, signal })` is the plain OpenRouter stream.
 - Tools can give a `reply(args, result, lang)`: what to say after they worked ("Added Call mum."). When every tool in a round has one, it is spoken at once, about a second sooner; the model then adds only what else was asked for. Tools in one round run side by side.
+- Tools can give a `last(args, result, ctx)`: true when what it did is the whole answer. When that holds for every tool in a round, the model is not asked again.
 - Lower level: `Listener`, `Speaker`, `SpeechGate`, `SentenceSplitter` and the cost helpers (`sttCostUsd`, `ttsCostUsd`, `voiceCostUsd`, `talkCostUsd`).
 
 **`voice-agent/react`**
@@ -149,9 +154,10 @@ The routes, under `basePath`:
 
 | Route | What it does |
 |---|---|
-| `GET status` | Returns `{chat, stt, tts, models}`: which keys the server has and the chat models it allows. A model it does not allow goes through the user's own key, or the app's model answers and Settings says so. |
+| `GET status` | Returns `{chat, stt, live, tts, models}`: which keys the server has and the chat models it allows. A model it does not allow goes through the user's own key, or the app's model answers and Settings says so. |
 | `POST chat` | OpenRouter, streamed through. Only the allowed models, and the length is capped. |
-| `POST stt-token` | A Deepgram token that lasts 60 s. |
+| `POST stt-token` | A Deepgram token that lasts 60 s, or with `hearing: 'gemini'` a one-use Gemini Transcribe Live token with its address and setup. |
+| `POST live-token` | With `talking: 'live'`: a one-use Gemini Live token, locked to the page's instructions and tools and the server's `live` voice, language and thinking. |
 | `POST tts` | Raw 24 kHz PCM from Sarvam, with the chosen model, voice and sound. Only the kit's voices, at most 600 characters. |
 
 Requests from other websites are refused.

@@ -18,9 +18,9 @@ describe('voice agent server', () => {
 
   it('reports what it can do, and which chat models it passes on', async () => {
     const r = await h(new Request(url('/api/voice-agent/status')));
-    expect(await r!.json()).toEqual({ chat: true, stt: false, tts: true, models: ['deepseek/deepseek-v4.1-flash'] });
+    expect(await r!.json()).toEqual({ chat: true, stt: false, live: false, tts: true, models: ['deepseek/deepseek-v4.1-flash'] });
     const none = await createVoiceAgentHandler({})(new Request(url('/api/voice-agent/status')));
-    expect(await none!.json()).toEqual({ chat: false, stt: false, tts: false, models: [] });
+    expect(await none!.json()).toEqual({ chat: false, stt: false, live: false, tts: false, models: [] });
   });
 
   it("leaves other paths alone, including the app's own /status", async () => {
@@ -41,6 +41,45 @@ describe('voice agent server', () => {
     expect(a!.status).toBe(403);
     const b = await h(post('/api/voice-agent/chat', {}, { origin: 'https://evil.example' }));
     expect(b!.status).toBe(403);
+  });
+
+  it('hands out a one-use Gemini token with its address and setup when Gemini hears', async () => {
+    const g = createVoiceAgentHandler({ geminiKey: 'gk', hearing: 'gemini' });
+    expect((await (await g(new Request(url('/api/voice-agent/status'))))!.json()).stt).toBe(true);
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ name: 'auth_tokens/one-use' }));
+    const r = await g(post('/api/voice-agent/stt-token', { keyterms: ['Kanban', 3] }));
+    const got = await r!.json();
+    expect(got).toMatchObject({ provider: 'gemini', token: 'auth_tokens/one-use' });
+    expect(got.url).toMatch(/BidiGenerateContentConstrained$/);
+    expect(got.setup.inputAudioTranscription.customVocabulary).toEqual(['Kanban']);
+    const [to, init] = spy.mock.calls[0] as [string, RequestInit];
+    expect(to).toBe('https://generativelanguage.googleapis.com/v1beta/auth_tokens');
+    expect((init.headers as Record<string, string>)['x-goog-api-key']).toBe('gk');
+    const sent = JSON.parse(String(init.body));
+    expect(sent.uses).toBe(1);
+    expect(sent.bidiGenerateContentSetup).toEqual(got.setup);
+  });
+
+  it("passes on Google's words when it refuses a token, and says when there is no key", async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: { message: 'API key not valid.' } }, { status: 400 }));
+    const r = await createVoiceAgentHandler({ geminiKey: 'bad', hearing: 'gemini' })(post('/api/voice-agent/stt-token', {}));
+    expect(r!.status).toBe(502);
+    expect((await r!.json()).error.message).toMatch(/API key not valid/);
+    const none = await createVoiceAgentHandler({ hearing: 'gemini' })(post('/api/voice-agent/stt-token', {}));
+    expect((await none!.json()).error.message).toMatch(/GEMINI_API_KEY/);
+  });
+
+  it('hands out a Gemini Live token locked to the page tools and the chosen voice, only when Live talks', async () => {
+    const page = { system: 'Be brief.', tools: [{ name: 'show_visual', description: 'd' }] };
+    expect((await h(post('/api/voice-agent/live-token', page)))!.status).toBe(409);
+    const g = createVoiceAgentHandler({ geminiKey: 'gk', talking: 'live', live: { voice: 'Kore' } });
+    expect((await (await g(new Request(url('/api/voice-agent/status'))))!.json()).live).toBe(true);
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ name: 'auth_tokens/live' }));
+    const got = await (await g(post('/api/voice-agent/live-token', page)))!.json();
+    expect(got).toMatchObject({ provider: 'gemini-live', token: 'auth_tokens/live' });
+    expect(got.setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe('Kore');
+    expect(JSON.parse(String((spy.mock.calls[0][1] as RequestInit).body)).bidiGenerateContentSetup).toEqual(got.setup);
+    expect((await g(post('/api/voice-agent/live-token', { system: 3 })))!.status).toBe(400);
   });
 
   it('says plainly when a key is missing', async () => {

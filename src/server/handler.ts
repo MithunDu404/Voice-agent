@@ -1,4 +1,6 @@
 import { DEFAULT_CHAT_MODEL } from '../core/app/config.ts';
+import { type LiveChoice, liveTicket, readLiveRequest } from '../core/providers/gemini-live.ts';
+import { GEMINI_LIVE_WS, mintGeminiToken, transcribeSetup } from '../core/providers/gemini-transcribe.ts';
 import { SARVAM_STREAM_URL, sarvamBody, type VoiceShape } from '../core/providers/sarvam.ts';
 import { sampleParts } from '../core/speech/tts.ts';
 import { currentVoice, DEFAULT_TTS_MODEL, isTtsModel, TTS_MAX_CHARS } from '../core/speech/voices.ts';
@@ -9,6 +11,9 @@ import { currentVoice, DEFAULT_TTS_MODEL, isTtsModel, TTS_MAX_CHARS } from '../c
  *  - POST {base}/chat       OpenRouter chat, streamed through. Only the allowed models, answers capped.
  *  - POST {base}/stt-token  a Deepgram token that lives 60 seconds, enough to open one listening connection.
  *                           The page then streams the microphone straight to Deepgram, with no hop through here.
+ *                           With `hearing: 'gemini'`, a one-use Gemini Transcribe Live token with its address and setup.
+ *  - POST {base}/live-token the same for Gemini Live, which hears, answers and speaks, with `talking: 'live'`.
+ *                           The page sends its instructions and tools; the voice comes from `live`.
  *  - POST {base}/tts        one sentence in, audio out from Sarvam (Bulbul), streamed through as raw 24 kHz PCM.
  *
  * Written against the web-standard Request and Response, so the same handler runs in Next.js route handlers,
@@ -22,6 +27,14 @@ export interface VoiceAgentServerOptions {
   deepgramKey?: string;
   /** For the voice (Sarvam Bulbul). */
   sarvamKey?: string;
+  /** A Google AI Studio key, for hearing with Gemini Transcribe Live. */
+  geminiKey?: string;
+  /** Who hears the user. Default deepgram. */
+  hearing?: 'deepgram' | 'gemini';
+  /** 'live': spoken conversations go to Gemini Live (needs geminiKey). Default separate: hear, answer, speak. */
+  talking?: 'separate' | 'live';
+  /** Gemini Live's voice, language and thinking. */
+  live?: LiveChoice;
   /**
    * Chat models the page may ask for. Default: DeepSeek V4.1 Flash only. ['*'] passes any model on: users
    * then choose freely in Settings, on your key, so set budgetUsd too.
@@ -47,6 +60,9 @@ export function optionsFromEnv(env: Record<string, string | undefined>): VoiceAg
     openrouterKey: env.OPENROUTER_API_KEY,
     deepgramKey: env.DEEPGRAM_API_KEY,
     sarvamKey: env.SARVAM_API_KEY,
+    geminiKey: env.GEMINI_API_KEY,
+    hearing: env.VOICE_AGENT_HEARING === 'gemini' ? 'gemini' : 'deepgram',
+    talking: env.VOICE_AGENT_TALKING === 'live' ? 'live' : 'separate',
     budgetUsd: Number(env.VOICE_AGENT_BUDGET_USD ?? 0) || 0,
     ttsCharLimit: Number(env.VOICE_AGENT_TTS_CHAR_LIMIT ?? 0) || 0,
     allowedModels: env.VOICE_AGENT_MODELS
@@ -83,11 +99,11 @@ function crossSite(req: Request): boolean {
   }
 }
 
-async function readJson<T>(req: Request): Promise<T | null> {
+async function readJson<T>(req: Request, most = MAX_BODY): Promise<T | null> {
   const len = Number(req.headers.get('content-length') ?? 0);
-  if (len > MAX_BODY) return null;
+  if (len > most) return null;
   const text = await req.text().catch(() => '');
-  if (!text || text.length > MAX_BODY) return null;
+  if (!text || text.length > most) return null;
   try {
     return JSON.parse(text) as T;
   } catch {
@@ -155,7 +171,18 @@ export function createVoiceAgentHandler(opts: VoiceAgentServerOptions): VoiceAge
     });
   }
 
-  async function sttToken(): Promise<Response> {
+  async function sttToken(req: Request): Promise<Response> {
+    if (opts.hearing === 'gemini') {
+      if (!opts.geminiKey) return fail(503, 'No GEMINI_API_KEY on the server.');
+      const body = (await readJson<{ keyterms?: unknown }>(req)) ?? {};
+      const keyterms = Array.isArray(body.keyterms) ? body.keyterms.filter((k): k is string => typeof k === 'string').slice(0, 100) : [];
+      const setup = transcribeSetup(keyterms);
+      try {
+        return json(200, { provider: 'gemini', token: await mintGeminiToken(opts.geminiKey, setup), url: GEMINI_LIVE_WS, setup });
+      } catch (e) {
+        return fail(502, (e as Error).message);
+      }
+    }
     if (!dgKey) return fail(503, 'No DEEPGRAM_API_KEY on the server.');
     // A voice conversation is starting: open the connections to the speech and answer services now, so the
     // first reply does not also pay for the TLS handshakes (about half a second).
@@ -169,6 +196,18 @@ export function createVoiceAgentHandler(opts: VoiceAgentServerOptions): VoiceAge
     if (!r?.ok) return fail(502, `Deepgram refused a token (${r?.status ?? 'no answer'}).`);
     const j = (await r.json()) as { access_token: string; expires_in: number };
     return json(200, { token: j.access_token, expiresIn: j.expires_in });
+  }
+
+  async function liveToken(req: Request): Promise<Response> {
+    if (opts.talking !== 'live') return fail(409, 'Talking is not set to Gemini Live.');
+    if (!opts.geminiKey) return fail(503, 'No GEMINI_API_KEY on the server.');
+    const page = readLiveRequest(await readJson<unknown>(req, 1024 * 1024));
+    if (!page) return fail(400, 'Bad request body.');
+    try {
+      return json(200, await liveTicket(opts.geminiKey, page, opts.live));
+    } catch (e) {
+      return fail(502, (e as Error).message);
+    }
   }
 
   async function tts(req: Request): Promise<Response> {
@@ -257,12 +296,21 @@ export function createVoiceAgentHandler(opts: VoiceAgentServerOptions): VoiceAge
     // endsWith, not equality, so it also works when the app is served under a sub-path.
     if (!p.slice(0, p.lastIndexOf('/')).endsWith(base)) return null;
     const route = p.split('/').pop();
-    if (route !== 'status' && route !== 'chat' && route !== 'stt-token' && route !== 'tts') return null;
-    if (route === 'status') return json(200, { chat: Boolean(orKey), stt: Boolean(dgKey), tts: Boolean(svKey), models: orKey ? [...allowed] : [] });
+    if (route !== 'status' && route !== 'chat' && route !== 'stt-token' && route !== 'live-token' && route !== 'tts') return null;
+    const live = opts.talking === 'live';
+    if (route === 'status')
+      return json(200, {
+        chat: Boolean(orKey),
+        stt: Boolean(opts.hearing === 'gemini' ? opts.geminiKey : dgKey),
+        live,
+        tts: Boolean(svKey),
+        models: orKey ? [...allowed] : [],
+      });
     if (!opts.allowCrossSite && crossSite(req)) return fail(403, 'Requests from other sites are not allowed.');
     if (req.method !== 'POST') return fail(405, 'POST only.');
     if (route === 'chat') return chat(req);
-    if (route === 'stt-token') return sttToken();
+    if (route === 'stt-token') return sttToken(req);
+    if (route === 'live-token') return liveToken(req);
     return tts(req);
   };
 }

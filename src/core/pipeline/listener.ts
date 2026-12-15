@@ -1,8 +1,18 @@
 import { api, getConfig } from '../app/config.ts';
-import { countListening, flushVoiceUsage } from '../app/cost.ts';
+import { countGeminiListening, countListening, flushVoiceUsage } from '../app/cost.ts';
 import { getSettings } from '../app/settings.ts';
 import { probeServer, routes } from '../app/status.ts';
 import { listenUrl, type SttModelId, sttModel, TURN_WAIT, type TurnWait } from '../providers/deepgram.ts';
+import { type LiveEvent, type LiveRequest, readLive } from '../providers/gemini-live.ts';
+import {
+  GEMINI_AUDIO_END,
+  GEMINI_IDLE_MS,
+  GEMINI_SESSION_MS,
+  type GeminiTicket,
+  geminiAddress,
+  geminiAudio,
+  readGemini,
+} from '../providers/gemini-transcribe.ts';
 import { acquireAudio, releaseAudio } from './audio.ts';
 import { SpeechGate } from './gate.ts';
 
@@ -24,6 +34,8 @@ const BACKED_UP_BYTES = 256 * 1024;
  * Deepgram sends words as they are spoken (shown live) and marks the end of a turn when the speaker pauses.
  * The microphone stays open while the agent speaks, so the user can interrupt it.
  * Only audio around speech is sent (gate.ts): Deepgram bills each second it is sent, so a quiet room costs nothing.
+ * When the server's settings choose Gemini, its token reply is a `GeminiTicket` instead, and the same audio goes to
+ * Gemini Transcribe Live (providers/gemini-transcribe.ts).
  */
 
 export interface ListenerEvents {
@@ -35,6 +47,8 @@ export interface ListenerEvents {
   onError: (message: string) => void;
   /** The connection dropped and is being opened again. onOpen follows when it is back. */
   onReconnecting?: () => void;
+  /** Gemini Live only: everything the session hears and says. onHearing and onTurn are not used then. */
+  onLive?: (e: LiveEvent) => void;
 }
 
 const RATE = 16000;
@@ -82,8 +96,12 @@ class PcmTap extends AudioWorkletProcessor {
 registerProcessor('pcm-tap', PcmTap);
 `;
 
-async function token(): Promise<string> {
-  const r = await fetch(api('stt-token'), { method: 'POST' });
+async function ticket(route: 'stt-token' | 'live-token', body: object): Promise<{ token: string } | GeminiTicket> {
+  const r = await fetch(api(route), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
   if (!r.ok) {
     let msg = `Speech recognition is not available (${r.status}).`;
     try {
@@ -93,7 +111,7 @@ async function token(): Promise<string> {
     }
     throw new Error(msg);
   }
-  return ((await r.json()) as { token: string }).token;
+  return (await r.json()) as { token: string } | GeminiTicket;
 }
 
 export class Listener {
@@ -115,6 +133,15 @@ export class Listener {
   private language = 'en';
   private wait: TurnWait = 'balanced';
   private flux = false;
+  /** This connection goes to Gemini Transcribe Live. */
+  private gemini: GeminiTicket | null = null;
+  /** The Gemini session is near its 10-minute limit: open a new one once the turn is over. */
+  private renewSoon = false;
+  /** Closed on purpose to open a new Gemini session: reconnect at once, without saying so. */
+  private renewing = false;
+  private sessionTimer = 0;
+  /** Gemini Live's handle for carrying on the same conversation in a new session. */
+  private handle = '';
   /** Why Deepgram last refused, when it said. */
   private refusal = '';
   private lastKeepAlive = 0;
@@ -150,10 +177,19 @@ export class Listener {
   private showing = false;
   muted = false;
 
+  /** `live`: talk with Gemini Live, which also answers; it gives what the page sends for each session. */
   constructor(
     private events: ListenerEvents,
     private keyterms: string[] = [],
+    private live?: () => Promise<LiveRequest>,
   ) {}
+
+  /** Gemini Live: sends a message (a tool's result, typed words). False when the connection isn't open. */
+  sendLive(message: string): boolean {
+    if (!this.live || this.ws?.readyState !== WebSocket.OPEN || !this.opened) return false;
+    this.ws.send(message);
+    return true;
+  }
 
   private mic() {
     return navigator.mediaDevices.getUserMedia({
@@ -185,7 +221,8 @@ export class Listener {
     if (held) return;
     this.gate.clear();
     this.backlog = [];
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: this.flux ? 'ForceEndTurn' : 'Finalize' }));
+    if (this.ws?.readyState === WebSocket.OPEN)
+      this.ws.send(this.gemini ? GEMINI_AUDIO_END : JSON.stringify({ type: this.flux ? 'ForceEndTurn' : 'Finalize' }));
     // Whatever arrived by now is the turn, even if the last words are still interim.
     this.releaseTimer = window.setTimeout(() => {
       if (this.interim) this.finals.push(this.interim);
@@ -258,7 +295,8 @@ export class Listener {
       const { send, closed } = this.gate.push(e.data, this.finals.length > 0 || this.interim !== '');
       if (this.gate.loud) this.lastVoiceAt = performance.now();
       const ws = this.ws;
-      if (ws?.readyState !== WebSocket.OPEN) {
+      // Gemini reads its setup first: until it says it is ready, audio waits like on a closed connection.
+      if (ws?.readyState !== WebSocket.OPEN || !this.opened) {
         // Talking while the connection opens or comes back after a drop: keep the words for when it is open.
         this.backlog.push(...send);
         if (this.backlog.length > BACKLOG_FRAMES) this.backlog.splice(0, this.backlog.length - BACKLOG_FRAMES);
@@ -273,7 +311,7 @@ export class Listener {
       if (send.length) this.lastSentAt = Date.now();
       // The gate shut: ask Nova for the words of the audio already sent now, instead of waiting for more.
       // Flux takes no Finalize (it would close the connection); it ends the turn itself.
-      if (closed && !this.flux) ws.send(JSON.stringify({ type: 'Finalize' }));
+      if (closed && !this.flux) ws.send(this.gemini ? GEMINI_AUDIO_END : JSON.stringify({ type: 'Finalize' }));
       if (!this.gate.open) this.keepAlive();
     };
     this.source?.connect(this.tap);
@@ -293,6 +331,10 @@ export class Listener {
 
   /** Sends audio and counts what it costs. */
   private send(ws: WebSocket, b: ArrayBuffer) {
+    if (this.gemini) {
+      ws.send(geminiAudio(b, RATE));
+      return countGeminiListening(b.byteLength / 2 / RATE);
+    }
     ws.send(b);
     countListening(b.byteLength / 2 / RATE, this.model, this.useKeyterms);
   }
@@ -304,9 +346,9 @@ export class Listener {
    */
   private keepAlive() {
     const ws = this.ws;
-    if (ws?.readyState !== WebSocket.OPEN) return;
-    if (this.flux) {
-      if (Date.now() - Math.max(this.lastKeepAlive, this.lastSentAt) < FLUX_IDLE_MS) return;
+    if (ws?.readyState !== WebSocket.OPEN || !this.opened) return;
+    if (this.flux || this.gemini) {
+      if (Date.now() - Math.max(this.lastKeepAlive, this.lastSentAt) < (this.gemini ? GEMINI_IDLE_MS : FLUX_IDLE_MS)) return;
       this.lastKeepAlive = Date.now();
       return this.send(ws, new Int16Array(RATE / 10).buffer);
     }
@@ -326,40 +368,50 @@ export class Listener {
     window.addEventListener('online', this.onOnline);
     await probeServer();
     this.ownKey = routes().stt === 'key';
-    // Deepgram reads the credentials from the WebSocket protocol list: a short-lived token, or a key.
-    const auth = this.ownKey ? ['token', getSettings().deepgramKey.trim()] : ['bearer', await token()];
+    const got = this.live
+      ? await ticket('live-token', { ...(await this.live()), ...(this.handle ? { handle: this.handle } : {}) })
+      : this.ownKey
+        ? null
+        : await ticket('stt-token', { keyterms: this.useKeyterms ? this.keyterms : [] });
     if (!this.active) return;
-    const ws = new WebSocket(
-      listenUrl({
-        model: this.model,
-        language: this.language,
-        wait: this.wait,
-        keyterms: this.useKeyterms ? this.keyterms : [],
-        sampleRate: RATE,
-        endpointingMs: getConfig().endpointingMs,
-      }),
-      auth,
-    );
+    this.gemini = got && 'provider' in got ? (got as GeminiTicket) : null;
+    // Deepgram reads the credentials from the WebSocket protocol list: a short-lived token, or a key.
+    const ws = this.gemini
+      ? new WebSocket(geminiAddress(this.gemini))
+      : new WebSocket(
+          listenUrl({
+            model: this.model,
+            language: this.language,
+            wait: this.wait,
+            keyterms: this.useKeyterms ? this.keyterms : [],
+            sampleRate: RATE,
+            endpointingMs: getConfig().endpointingMs,
+          }),
+          got ? ['bearer', got.token] : ['token', getSettings().deepgramKey.trim()],
+        );
     this.refusal = '';
     this.ws = ws;
     this.opened = false;
+    this.renewSoon = false;
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
+      // Gemini is ready once it has read the setup the server wrote (setupComplete).
+      if (this.gemini) return ws.send(JSON.stringify({ setup: this.gemini.setup }));
       // Nova keeps a connection open on KeepAlive messages only once it has had some audio. A tenth of a
       // second of silence is that audio, at a cost too small to count.
       if (!this.flux) this.send(ws, new Int16Array(RATE / 10).buffer);
-      this.lastSentAt = Date.now();
-      for (const b of this.backlog.splice(0)) this.send(ws, b);
-      this.opened = true;
-      this.everOpened = true;
-      window.clearTimeout(this.stableTimer);
-      this.stableTimer = window.setTimeout(() => (this.retries = 0), STABLE_MS);
-      this.events.onOpen();
+      this.ready(ws);
     };
-    ws.onmessage = (e) => this.onMessage(e.data as string);
-    ws.onclose = () => {
+    ws.onmessage = (e) => (this.gemini ? this.onGemini(ws, e.data as string | ArrayBuffer) : this.onMessage(e.data as string));
+    ws.onclose = (e) => {
       window.clearTimeout(this.stableTimer);
+      window.clearTimeout(this.sessionTimer);
       if (!this.active) return;
+      if (this.renewing) {
+        this.renewing = false;
+        return void this.connect().catch(() => this.retry());
+      }
+      if (this.gemini && e?.code !== 1000 && e?.reason) this.refusal = e.reason;
       // Words heard before the connection dropped still count as a turn.
       if (this.finals.length || this.interim) {
         if (this.interim) this.finals.push(this.interim);
@@ -372,13 +424,54 @@ export class Listener {
     };
   }
 
+  private ready(ws: WebSocket) {
+    this.lastSentAt = Date.now();
+    for (const b of this.backlog.splice(0)) this.send(ws, b);
+    this.opened = true;
+    this.everOpened = true;
+    window.clearTimeout(this.stableTimer);
+    this.stableTimer = window.setTimeout(() => (this.retries = 0), STABLE_MS);
+    if (this.gemini) {
+      window.clearTimeout(this.sessionTimer);
+      this.sessionTimer = window.setTimeout(() => this.renew(), GEMINI_SESSION_MS);
+    }
+    this.events.onOpen();
+  }
+
+  /** A new Gemini session before Google ends this one, between turns so no words are lost. */
+  private renew() {
+    if (this.finals.length || this.interim) {
+      this.renewSoon = true;
+      return;
+    }
+    this.renewing = true;
+    this.ws?.close();
+  }
+
+  private onGemini(ws: WebSocket, data: string | ArrayBuffer) {
+    if (this.gemini?.provider === 'gemini-live') {
+      for (const e of readLive(data)) {
+        if (e.kind === 'ready') this.ready(ws);
+        else if (e.kind === 'handle') this.handle = e.handle;
+        // A new session carries on from the handle, so it need not wait for a quiet moment.
+        else if (e.kind === 'leaving') this.renew();
+        else if (!this.muted || e.kind !== 'heard') this.events.onLive?.(e);
+      }
+      return;
+    }
+    const m = readGemini(data);
+    if (m.kind === 'ready') return this.ready(ws);
+    if (m.kind === 'leaving') return this.renew();
+    if (m.kind === 'words' && !this.muted) this.words(m.text, m.final, false);
+  }
+
   /** Opens the connection again after a drop. A failed token request counts as one more try, not the end. */
   private retry() {
     if (!this.active) return;
     // A pasted key that has never worked gets one more try (without key terms), not three: it is most likely wrong.
     const tries = this.ownKey && !this.everOpened ? 1 : RETRIES;
     if (this.retries++ >= tries) {
-      const why = this.refusal ? ` Deepgram said: ${this.refusal}` : '';
+      const why = this.refusal ? ` ${this.gemini ? 'Google' : 'Deepgram'} said: ${this.refusal}` : '';
       return this.events.onError(
         this.ownKey && !this.everOpened
           ? `Deepgram did not accept the key in Settings, or could not be reached.${why}`
@@ -413,6 +506,7 @@ export class Listener {
     this.showing = false;
     if (text) this.gate.closeAfterTurn();
     if (text) this.events.onTurn(text);
+    if (this.renewSoon) this.renew();
     // Half-heard words that came to nothing (a noise Deepgram first took for a word): clear them from the screen.
     else if (wasShowing) this.events.onHearing('');
   }
@@ -441,39 +535,42 @@ export class Listener {
     // Words of audio sent just before the microphone was muted: muted means not heard.
     if (this.muted) return;
     if (m.type === 'TurnInfo') return this.onTurnInfo(m.event ?? '', m.transcript?.trim() ?? '');
-    if (m.type === 'Results') {
-      const text = m.channel?.alternatives?.[0]?.transcript?.trim() ?? '';
-      if (text) window.clearTimeout(this.quietTimer);
-      if (m.is_final) {
-        if (text) this.finals.push(text);
-        this.interim = '';
-      } else {
-        this.interim = text;
-      }
-      const all = this.heard();
-      if (all) {
-        this.showing = true;
-        this.events.onHearing(all);
-      } else if (this.showing && m.is_final) {
-        this.showing = false;
-        this.events.onHearing('');
-      }
-      // Push-to-talk released: the first final words after that are the end of the turn.
-      if (this.released && m.is_final && this.finals.length && !this.interim) {
-        window.clearTimeout(this.releaseTimer);
-        this.endTurn();
-      } else if (m.speech_final) this.endTurn();
-      // A final segment without an end-of-turn mark (it ended on a comma, say) and then quiet: Deepgram's own
-      // utterance-end can take two seconds more, so end the turn after a short silence here.
-      else if (m.is_final && this.finals.length && !this.interim) {
-        window.clearTimeout(this.quietTimer);
-        this.quietTimer = window.setTimeout(() => {
-          if (this.finals.length && !this.interim) this.endTurn();
-        }, TURN_WAIT[this.wait].quietMs);
-      }
-    } else if (m.type === 'UtteranceEnd') {
+    if (m.type === 'Results') this.words(m.channel?.alternatives?.[0]?.transcript?.trim() ?? '', Boolean(m.is_final), Boolean(m.speech_final));
+    else if (m.type === 'UtteranceEnd') {
       // The pause was noticed from the word timings rather than the audio: end the turn if words are waiting.
       if (this.finals.length) this.endTurn();
+    }
+  }
+
+  /** Words from Nova or Gemini. `speechFinal`: the service heard the end of the turn. */
+  private words(text: string, isFinal: boolean, speechFinal: boolean) {
+    if (text) window.clearTimeout(this.quietTimer);
+    if (isFinal) {
+      if (text) this.finals.push(text);
+      this.interim = '';
+    } else {
+      this.interim = text;
+    }
+    const all = this.heard();
+    if (all) {
+      this.showing = true;
+      this.events.onHearing(all);
+    } else if (this.showing && isFinal) {
+      this.showing = false;
+      this.events.onHearing('');
+    }
+    // Push-to-talk released: the first final words after that are the end of the turn.
+    if (this.released && isFinal && this.finals.length && !this.interim) {
+      window.clearTimeout(this.releaseTimer);
+      this.endTurn();
+    } else if (speechFinal) this.endTurn();
+    // A final segment without an end-of-turn mark (it ended on a comma, say; Gemini never marks one) and then
+    // quiet: end the turn after a short silence here.
+    else if (isFinal && this.finals.length && !this.interim) {
+      window.clearTimeout(this.quietTimer);
+      this.quietTimer = window.setTimeout(() => {
+        if (this.finals.length && !this.interim) this.endTurn();
+      }, TURN_WAIT[this.wait].quietMs);
     }
   }
 
@@ -537,6 +634,9 @@ export class Listener {
     window.clearTimeout(this.quietTimer);
     window.clearTimeout(this.releaseTimer);
     window.clearTimeout(this.retryTimer);
+    window.clearTimeout(this.sessionTimer);
+    this.renewing = false;
+    this.handle = '';
     this.gate.clear();
     this.backlog = [];
     this.finals = [];
@@ -547,7 +647,7 @@ export class Listener {
     this.source = null;
     if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
       try {
-        this.ws.send(JSON.stringify({ type: 'CloseStream' }));
+        if (!this.gemini) this.ws.send(JSON.stringify({ type: 'CloseStream' }));
       } catch {
         // Not open yet.
       }

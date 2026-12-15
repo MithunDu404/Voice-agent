@@ -19,6 +19,8 @@ export interface ServerAbilities {
   tts: boolean;
   /** Chat models the server passes on; ['*'] for any. */
   models: string[];
+  /** Talking goes to Gemini Live, which hears, answers and speaks: then chat, stt and tts aren't needed for it. */
+  live?: boolean;
 }
 export interface Routes {
   chat: Route;
@@ -46,12 +48,13 @@ export function probeServer(): Promise<ServerAbilities> {
         chat: Boolean(j?.chat),
         stt: Boolean(j?.stt),
         tts: Boolean(j?.tts),
+        live: Boolean(j?.live),
         // An older server does not say: it allowed the app's default model.
         models: Array.isArray(j?.models) ? j.models.filter((m): m is string => typeof m === 'string') : [getConfig().chatModel],
       }))
       .catch(() => {
         failedAt = Date.now();
-        return { chat: false, stt: false, tts: false, models: [] };
+        return { chat: false, stt: false, tts: false, models: [], live: false };
       })
       .then((v) => {
         known = v;
@@ -106,7 +109,7 @@ export function routes(): Routes {
  */
 export function voiceAvailable(): boolean {
   const r = routes();
-  return getSettings().enabled && r.chat !== 'none' && r.stt !== 'none' && typeof AudioWorkletNode !== 'undefined';
+  return getSettings().enabled && (known?.live || (r.chat !== 'none' && r.stt !== 'none')) && typeof AudioWorkletNode !== 'undefined';
 }
 
 export { subscribe };

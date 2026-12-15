@@ -71,6 +71,6 @@ export function voiceDebug(): boolean {
 }
 
 /** A server route, for example api('tts') → /api/voice-agent/tts. */
-export function api(path: 'status' | 'chat' | 'stt-token' | 'tts'): string {
+export function api(path: 'status' | 'chat' | 'stt-token' | 'live-token' | 'tts'): string {
   return `${config.apiBase}/${path}`;
 }

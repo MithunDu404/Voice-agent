@@ -183,6 +183,32 @@ export class Speaker {
     }
   }
 
+  /**
+   * Plays a piece of speech made elsewhere (Gemini Live): base64 16-bit 24 kHz PCM, straight after the last piece.
+   * `stop()` silences it like any other answer.
+   */
+  play(base64: string) {
+    const raw = atob(base64);
+    const samples = new Float32Array(raw.length >> 1);
+    for (let i = 0; i < samples.length; i++) {
+      const v = raw.charCodeAt(2 * i) | (raw.charCodeAt(2 * i + 1) << 8);
+      samples[i] = (v >= 0x8000 ? v - 0x10000 : v) / 32768;
+    }
+    if (!samples.length) return;
+    const first = !this.speaking;
+    const at = this.schedule(samples, first);
+    if (first) this.onSound(performance.now() + Math.max(0, at - this.ctx.currentTime) * 1000);
+    this.setSpeaking(true);
+    const gen = this.gen;
+    window.clearTimeout(this.idleTimer);
+    this.idleTimer = window.setTimeout(
+      () => {
+        if (gen === this.gen && !this.queue.length) this.setSpeaking(false);
+      },
+      Math.max(0, (this.playhead - this.ctx.currentTime) * 1000) + 80,
+    );
+  }
+
   /** Stops speaking at once and drops everything queued. */
   stop() {
     this.gen++;
