@@ -50,6 +50,9 @@ interface AwaitingConfirm {
   lang: 'hi' | 'en';
 }
 
+/** The same action said again: a model often changes only the case or spacing of a word when it repeats a call. */
+const looseArgs = (json: string) => json.toLowerCase().replace(/\s+/g, ' ');
+
 export class VoiceAgent {
   readonly session: VoiceSession;
   private st: AgentState = { turns: [], busy: false, confirm: null };
@@ -66,6 +69,8 @@ export class VoiceAgent {
   private bridgeTurn = 0;
   /** Gemini Live: the answer being given, and the action its turn may approve. */
   private liveNow: { answerId: number; awaiting: AwaitingConfirm | null; ctrl: AbortController } | null = null;
+  /** Gemini Live: tool calls still running, so Google can take one back. */
+  private liveCalls = new Map<string, AbortController>();
   /** Gemini Live: a typed question waiting for its answer. */
   private liveTyped = false;
   /** Gemini Live: the page context the session was last told. */
@@ -133,7 +138,22 @@ export class VoiceAgent {
     this.notes = [];
     this.liveNow = null;
     this.liveTyped = false;
+    this.liveCalls.clear();
     this.set({ turns: [], confirm: null });
+    // A Live session keeps the instructions and tools it opened with: open a new one for what comes next.
+    if (this.session.isLive()) {
+      this.session.stop();
+      void this.startVoice();
+    }
+  };
+
+  /**
+   * Tells the model something that happened outside a question (a yes given elsewhere). In a Live call it hears it
+   * at once and answers; otherwise it is told with the next question.
+   */
+  tell = (text: string) => {
+    if (this.session.isLive() && this.session.sendLive(liveText(`(${text})`, true))) return;
+    this.notes.push(text);
   };
 
   /** Answers the waiting question from a button. Yes runs the action directly; no cancels without a model call. */
@@ -395,17 +415,18 @@ export class VoiceAgent {
     switch (e.kind) {
       case 'turn': {
         this.finishLive();
-        const awaiting = this.awaiting;
-        this.awaiting = null;
-        if (this.st.confirm) this.set({ confirm: null });
         const last = this.st.turns.at(-1);
         // More of the same answer, after a tool ran (Google speaks again when it has the result): carry on in it.
+        // The user has said nothing yet, so a question it asked stays open.
         if (!e.text && !this.liveTyped && last?.role === 'assistant' && last.spoken) {
-          this.liveNow = { answerId: last.id, awaiting, ctrl: new AbortController() };
+          this.liveNow = { answerId: last.id, awaiting: null, ctrl: new AbortController() };
           this.abort = this.liveNow.ctrl;
           this.set({ turns: this.st.turns.map((t) => (t.id === last.id ? { ...t, pending: true } : t)), busy: true });
           return;
         }
+        const awaiting = this.awaiting;
+        this.awaiting = null;
+        if (this.st.confirm) this.set({ confirm: null });
         const user: Turn[] = e.text ? [{ id: this.nextId++, role: 'user', text: e.text.slice(0, MAX_INPUT_CHARS), spoken: true }] : [];
         const answer: Turn = { id: this.nextId++, role: 'assistant', text: '', spoken: true, pending: true };
         this.liveTyped = false;
@@ -422,6 +443,9 @@ export class VoiceAgent {
       }
       case 'tools':
         for (const call of e.calls) void this.runLiveTool(call);
+        return;
+      case 'cancelled':
+        for (const id of e.ids) this.liveCalls.get(id)?.abort();
         return;
       case 'interrupted':
         return this.finishLive();
@@ -459,14 +483,25 @@ export class VoiceAgent {
 
   private async runLiveTool(call: LiveCall) {
     const n = this.liveNow;
-    const result = await this.runTool(
-      { id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } },
-      { spoken: true, signal: n?.ctrl.signal ?? new AbortController().signal, callId: call.id },
-      n?.awaiting ?? null,
-      (step) => this.showLiveStep(n?.answerId, step),
-      this.toolList(true),
-    );
-    this.session.sendLive(liveToolReply(call, result.slice(0, MAX_TOOL_RESULT_CHARS)));
+    const ctrl = new AbortController();
+    const stop = () => ctrl.abort();
+    n?.ctrl.signal.addEventListener('abort', stop);
+    this.liveCalls.set(call.id, ctrl);
+    try {
+      const result = await this.runTool(
+        { id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } },
+        { spoken: true, signal: ctrl.signal, callId: call.id },
+        n?.awaiting ?? null,
+        (step) => this.showLiveStep(n?.answerId, step),
+        this.toolList(true),
+      );
+      // Google took the call back (the user talked over it): it wants no answer to it.
+      if (ctrl.signal.aborted && !n?.ctrl.signal.aborted) return;
+      this.session.sendLive(liveToolReply(call, result.slice(0, MAX_TOOL_RESULT_CHARS)));
+    } finally {
+      this.liveCalls.delete(call.id);
+      n?.ctrl.signal.removeEventListener('abort', stop);
+    }
   }
 
   /** Tells the Live session what changed on screen, and what happened outside a question (an Undo). */
@@ -505,14 +540,22 @@ export class VoiceAgent {
       return;
     }
     const answerId = this.st.turns.find((t) => t.steps?.some((s) => s.id === stepId))?.id;
-    const result = await this.runTool(
-      { id: a.callId, type: 'function', function: { name: a.tool, arguments: JSON.stringify(a.parsedArgs) } },
-      { spoken: true, signal: new AbortController().signal, callId: a.callId },
-      a,
-      (step) => this.showLiveStep(answerId, step),
-      this.toolList(true),
-    );
-    this.session.sendLive(liveText(`(The user pressed Confirm on "${question}", and ${a.tool} ran. Result: ${result.slice(0, MAX_TOOL_RESULT_CHARS)})`, true));
+    const ctrl = new AbortController();
+    this.abort = ctrl;
+    try {
+      const result = await this.runTool(
+        { id: a.callId, type: 'function', function: { name: a.tool, arguments: JSON.stringify(a.parsedArgs) } },
+        { spoken: true, signal: ctrl.signal, callId: a.callId },
+        a,
+        (step) => this.showLiveStep(answerId, step),
+        this.toolList(true),
+      );
+      this.session.sendLive(
+        liveText(`(The user pressed Confirm on "${question}", and ${a.tool} ran. Result: ${result.slice(0, MAX_TOOL_RESULT_CHARS)})`, true),
+      );
+    } finally {
+      if (this.abort === ctrl) this.abort = null;
+    }
   }
 
   private async buildMessages(before: Turn[], spoken: boolean, tools: AgentTool<any, any>[], notes: string[], extra: ChatMessage[]): Promise<ChatMessage[]> {
@@ -747,7 +790,11 @@ export class VoiceAgent {
 
     // Needs a yes first, and this is not the action the user just said yes to: ask, and do nothing yet.
     const key = stableJson(args);
-    const approved = awaiting !== null && awaiting.tool === name && awaiting.args === key;
+    const approved = awaiting !== null && awaiting.tool === name && looseArgs(awaiting.args) === looseArgs(key);
+    const open = this.awaiting && this.findStep(this.awaiting.stepId)?.status === 'waiting' ? this.awaiting : null;
+    // Only one question can wait for a yes: a second one would leave the first without its buttons.
+    if (tool.confirm && !approved && open && open.stepId !== awaiting?.stepId)
+      return `Not done: the user has not answered "${open.question}" yet. Ask about one action at a time; after they answer, call ${name} again.`;
     if (tool.confirm && !approved) {
       const question = typeof tool.confirm === 'function' ? tool.confirm(args) : `${title}?`;
       show({ id, tool: name, label: question, ok: false, status: 'waiting' });

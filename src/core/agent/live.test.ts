@@ -138,6 +138,43 @@ describe('a Gemini Live conversation', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the yes/no open while Google asks it aloud after the tool turn, and a yes runs it', async () => {
+    const run = vi.fn(() => 'added');
+    const { agent, live } = liveAgent([
+      { name: 'add_entries', description: 'd', parameters: { type: 'object', properties: { what: { type: 'string' } } }, confirm: () => 'Add it?', run },
+    ]);
+    live({ kind: 'turn', text: 'add 50 rupees for juice' });
+    live({ kind: 'tools', calls: [{ id: 'c1', name: 'add_entries', args: { what: 'juice' } }] });
+    live({ kind: 'done' });
+    await settle();
+    live({ kind: 'turn', text: '' });
+    live({ kind: 'said', text: 'Shall I add it?' });
+    live({ kind: 'done' });
+    expect(agent.state().confirm?.question).toBe('Add it?');
+    expect(agent.state().turns[1].steps?.[0]).toMatchObject({ status: 'waiting' });
+    live({ kind: 'turn', text: 'yes' });
+    live({ kind: 'tools', calls: [{ id: 'c2', name: 'add_entries', args: { what: 'Juice' } }] });
+    await settle();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(agent.state().turns[1].steps?.[0]).toMatchObject({ status: 'done' });
+  });
+
+  it('stops a tool Google takes back and sends it no answer', async () => {
+    let signal!: AbortSignal;
+    const run = vi.fn((_a: unknown, ctx: { signal: AbortSignal }) => {
+      signal = ctx.signal;
+      return new Promise<string>((r) => setTimeout(() => r('late'), 5));
+    });
+    const { sent, live } = liveAgent([{ name: 'look_up', description: 'd', run }]);
+    live({ kind: 'turn', text: 'look it up' });
+    live({ kind: 'tools', calls: [{ id: 'c1', name: 'look_up', args: {} }] });
+    await settle();
+    live({ kind: 'cancelled', ids: ['c1'] });
+    expect(signal.aborted).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sent.filter((m) => 'toolResponse' in (m as object))).toHaveLength(0);
+  });
+
   it('sends a typed question and a changed page to the session, and the answer joins the typed question', async () => {
     const { agent, sent, live } = liveAgent();
     agent.session.handlers.onLive!({ kind: 'done' });
