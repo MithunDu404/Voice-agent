@@ -3,8 +3,9 @@ import { appendSpoken, scriptLanguage } from '../pipeline/sentences.ts';
 import { type AnswerSink, type LiveAnswer, VoiceSession } from '../pipeline/session.ts';
 import { type LiveCall, type LiveRequest, liveText, liveToolReply } from '../providers/gemini-live.ts';
 import { AgentError, type ChatMessage, type StreamResult, streamChat, type ToolCall, type ToolSpec } from './chat.ts';
+import { plainAnswer } from './plain-answer.ts';
 import { TOOL_RULES, VOICE_RULES } from './prompts.ts';
-import { parseJsonStrings, stableJson, stringify, validateArgs, wrapTag } from './tool-args.ts';
+import { capText, stableJson, stringify, tidyArgs, validateArgs, wrapTag } from './tool-args.ts';
 import type { AgentOptions, AgentState, AgentStep, AgentTool, AskOptions, ToolContext, Turn } from './types.ts';
 import { voiceSpeedTool } from './voice-controls.ts';
 
@@ -37,9 +38,22 @@ const MAX_CONTEXT_CHARS = 6000;
 const MAX_TOOL_RESULT_CHARS = 4000;
 const MAX_TOOL_CALLS_PER_ROUND = 4;
 const MAX_UNDOS = 20;
+/** What later questions are shown of a call and its result. */
+const RECALL_ARGS_CHARS = 4000;
+const RECALL_RESULT_CHARS = 800;
 const STREAM_THROTTLE_MS = 50;
 
+/** What one round of tool calls shares: actions asked about together, and what this answer has already done. */
+interface Round {
+  done: Map<string, string>;
+  fresh: Map<string, string>;
+}
+const newRound = (done = new Map<string, string>()): Round => ({ done, fresh: new Map() });
+
 interface AwaitingConfirm {
+  round: Round;
+  /** Its yes was used: it counts once. */
+  used?: boolean;
   stepId: number;
   tool: string;
   args: string;
@@ -52,12 +66,27 @@ interface AwaitingConfirm {
 
 /** The same action said again: a model often changes only the case or spacing of a word when it repeats a call. */
 const looseArgs = (json: string) => json.toLowerCase().replace(/\s+/g, ' ');
+const MAYBE_DONE = 'It was stopped before an answer came, so it may or may not have been done. Look before doing it again.';
+
+/** What an answer is made with. */
+interface Answering {
+  before: Turn[];
+  lang: 'hi' | 'en';
+  spoken: boolean;
+  tools: AgentTool<any, any>[];
+  specs: ToolSpec[];
+  ctrl: AbortController;
+  sink: AnswerSink | null;
+  bridge?: () => void;
+  steps: AgentStep[];
+  update: (patch: Partial<Turn>) => void;
+}
 
 export class VoiceAgent {
   readonly session: VoiceSession;
   private st: AgentState = { turns: [], busy: false, confirm: null };
-  /** The action the last answer asked about, with its arguments. Only the next question may approve it. */
-  private awaiting: AwaitingConfirm | null = null;
+  /** The actions the last answer asked about, with their arguments. Only the next question may approve them. */
+  private awaiting: AwaitingConfirm[] = [];
   private undos = new Map<number, () => unknown>();
   /** Things that happened outside a question (an Undo), told to the model with the next one. */
   private notes: string[] = [];
@@ -68,7 +97,7 @@ export class VoiceAgent {
   private nextId = 1;
   private bridgeTurn = 0;
   /** Gemini Live: the answer being given, and the action its turn may approve. */
-  private liveNow: { answerId: number; awaiting: AwaitingConfirm | null; ctrl: AbortController; more?: boolean } | null = null;
+  private liveNow: { answerId: number; awaiting: AwaitingConfirm[]; ctrl: AbortController; more?: boolean } | null = null;
   /** Gemini Live: tool calls still running, so Google can take one back. */
   private liveCalls = new Map<string, AbortController>();
   /** Gemini Live: a typed question waiting for its answer. */
@@ -133,7 +162,7 @@ export class VoiceAgent {
   /** Forgets the conversation. */
   clear = () => {
     this.abort?.abort();
-    this.awaiting = null;
+    this.awaiting = [];
     this.undos.clear();
     this.notes = [];
     this.liveNow = null;
@@ -156,24 +185,57 @@ export class VoiceAgent {
     this.notes.push(text);
   };
 
-  /** Answers the waiting question from a button. Yes runs the action directly; no cancels without a model call. */
+  /** Answers what waits from a button. Yes runs the actions directly; no cancels without a model call. */
   answerConfirm = async (yes: boolean): Promise<void> => {
     const c = this.st.confirm;
-    const a = this.awaiting;
     if (!c) return;
-    this.awaiting = null;
-    if (this.session.isLive()) return this.answerConfirmLive(yes, c.stepId, c.question, a);
+    const waiting = this.awaiting.filter((a) => c.all.some((x) => x.stepId === a.stepId));
+    this.awaiting = [];
+    if (this.session.isLive()) return this.answerConfirmLive(yes, c.question, waiting);
     if (!yes) {
-      this.setStep(c.stepId, { status: 'failed', label: `Cancelled: ${c.question}` });
-      this.notes.push(`The user cancelled "${c.question}", so ${c.tool} was not run.`);
-      const cancelled: Turn = { id: this.nextId++, role: 'assistant', text: 'Cancelled.', spoken: a?.spoken ?? this.session.isOn() };
+      this.cancel(waiting);
+      const cancelled: Turn = { id: this.nextId++, role: 'assistant', text: 'Cancelled.', spoken: waiting[0]?.spoken ?? this.session.isOn() };
       this.set({ confirm: null, turns: [...this.st.turns, cancelled] });
       return;
     }
     this.set({ confirm: null });
-    if (!a || a.stepId !== c.stepId) return;
-    await this.runConfirmed(a);
+    if (!waiting.length) return;
+    await this.waitBusy();
+    await this.answering(this.st.turns, null, waiting[0].spoken, waiting[0].lang, (a) => this.runConfirmed(waiting, a));
   };
+
+  /** Goes on with the last answer because of something that happened since, such as a yes given elsewhere. */
+  carryOn = async (note: string): Promise<void> => {
+    if (this.session.isLive()) return this.tell(note);
+    await this.waitBusy();
+    const last = [...this.st.turns].reverse().find((t) => t.role === 'user');
+    await this.answering(this.st.turns, null, false, scriptLanguage(last?.text ?? ''), async (a) => {
+      const messages = await this.buildMessages(a.before, false, a.tools, this.takeNotes(), [{ role: 'user', content: `(${note})` }]);
+      await this.runRounds({ ...a, messages, awaiting: [] });
+    });
+  };
+
+  private takeNotes(): string[] {
+    const notes = this.notes;
+    this.notes = [];
+    return notes;
+  }
+
+  private cancel(waiting: AwaitingConfirm[]) {
+    for (const a of waiting) {
+      this.setStep(a.stepId, { status: 'failed', label: `Cancelled: ${a.question}`, result: 'Not done: the user said no.' });
+      this.notes.push(`The user cancelled "${a.question}", so ${a.tool} was not run.`);
+    }
+  }
+
+  /** What was asked about and got no yes was not done. */
+  private leave(waiting: AwaitingConfirm[]) {
+    for (const a of waiting) {
+      const step = this.findStep(a.stepId);
+      if (step?.status === 'waiting')
+        this.setStep(a.stepId, { status: 'failed', label: `Not done: ${step.label}`, result: 'Not done: the user did not say yes.' });
+    }
+  }
 
   private async waitBusy() {
     if (this.st.busy) {
@@ -182,24 +244,19 @@ export class VoiceAgent {
     }
   }
 
-  private async runConfirmed(a: AwaitingConfirm): Promise<void> {
-    await this.waitBusy();
+  /** One answer from start to end: its place in the thread, what it needs to run tools, and how it finishes. */
+  private async answering(before: Turn[], asked: Turn | null, spoken: boolean, lang: 'hi' | 'en', job: (a: Answering) => Promise<void>): Promise<void> {
     let finished!: () => void;
     this.pending = new Promise<void>((r) => (finished = r));
     const o = this.options;
-    const spoken = a.spoken;
-    const before = this.st.turns;
     const answer: Turn = { id: this.nextId++, role: 'assistant', text: '', spoken, pending: true };
-    let current = [...before, answer];
-    this.set({ turns: current, busy: true });
-
+    let now = answer;
+    this.set({ turns: [...before, ...(asked ? [asked] : []), answer], busy: true });
     const update = (patch: Partial<Turn>) => {
-      const i = current.findIndex((t) => t.id === answer.id);
-      if (i < 0) return;
-      current = current.map((t, n) => (n === i ? { ...t, ...patch } : t));
-      if (this.st.turns.some((t) => t.id === answer.id)) this.set({ turns: this.st.turns.map((t) => (t.id === answer.id ? current[i] : t)) });
+      now = { ...now, ...patch };
+      // Only touch the visible thread if it still holds this answer (it may have been cleared).
+      if (this.st.turns.some((t) => t.id === answer.id)) this.set({ turns: this.st.turns.map((t) => (t.id === answer.id ? now : t)) });
     };
-
     const ctrl = new AbortController();
     this.abort = ctrl;
     const tools = this.toolList(spoken);
@@ -208,52 +265,18 @@ export class VoiceAgent {
       function: { name: t.name, description: t.description, parameters: t.parameters ?? { type: 'object', properties: {} } },
     }));
     const sink = spoken ? this.session.beginAnswer() : null;
-    const steps: AgentStep[] = [{ id: -1, tool: a.tool, label: '', ok: false, status: 'running' }];
+    // Said at most once per answer, and only for a spoken one.
     let bridged = false;
     const bridge =
       sink && o.toolBridge !== false
         ? () => {
             if (bridged || ctrl.signal.aborted) return;
             bridged = true;
-            sink.aside(this.bridgeLine(a.lang));
+            sink.aside(this.bridgeLine(lang));
           }
         : undefined;
-
     try {
-      const call: ToolCall = { id: a.callId, type: 'function', function: { name: a.tool, arguments: JSON.stringify(a.parsedArgs) } };
-      let reply: string | undefined;
-      const result = await this.runTool(
-        call,
-        { spoken, signal: ctrl.signal },
-        a,
-        (step) => {
-          steps[0] = step;
-          update({ steps: [...steps] });
-        },
-        tools,
-        bridge,
-        a.lang,
-        (r) => (reply = r),
-      );
-      const note = `The user confirmed "${a.question}", and ${a.tool} ran.`;
-      const fixed = !ctrl.signal.aborted && reply?.trim() ? reply : '';
-      if (fixed) {
-        if (sink) sink.fixed(fixed);
-        update({ text: fixed, steps: [...steps] });
-        this.notes.push(note);
-      } else if (ctrl.signal.aborted) {
-        update({ stopped: true, steps: [...steps] });
-        this.notes.push(note);
-      } else {
-        update({ steps: [...steps] });
-        const notes = [...this.notes, note];
-        this.notes = [];
-        const messages = await this.buildMessages(before, spoken, tools, notes, [
-          { role: 'assistant', content: '', tool_calls: [call] },
-          { role: 'tool', tool_call_id: a.callId, content: wrapTag('tool_result', result, MAX_TOOL_RESULT_CHARS) },
-        ]);
-        await this.runRounds({ messages, lang: a.lang, spoken, tools, specs, ctrl, sink, bridge, steps, update, awaiting: null });
-      }
+      await job({ before, lang, spoken, tools, specs, ctrl, sink, bridge, steps: [], update });
     } catch (e) {
       update({ error: e instanceof AgentError ? e.message : (e as Error)?.message || 'Something went wrong. Try again.' });
     } finally {
@@ -263,9 +286,56 @@ export class VoiceAgent {
       sink?.end();
       finished();
     }
-    const done = current.find((t) => t.id === answer.id);
-    if (done) o.onAnswer?.(done);
+    o.onAnswer?.(now);
   }
+
+  /** Runs what the user said yes to, with the arguments they were shown, and lets the model go on from there. */
+  private async runConfirmed(waiting: AwaitingConfirm[], a: Answering): Promise<void> {
+    const { steps, update, ctrl, sink } = a;
+    const round = newRound();
+    const calls: ToolCall[] = waiting.map((w) => ({ id: w.callId, type: 'function', function: { name: w.tool, arguments: JSON.stringify(w.parsedArgs) } }));
+    const replies: (string | undefined)[] = [];
+    const results: string[] = [];
+    for (const [i, w] of waiting.entries()) {
+      if (ctrl.signal.aborted) {
+        this.leave(waiting.slice(i));
+        break;
+      }
+      steps[i] = { id: -1, tool: w.tool, label: '', ok: false, status: 'running' };
+      const show = (step: AgentStep) => {
+        steps[i] = step;
+        update({ steps: [...steps] });
+      };
+      results.push(
+        await this.runTool(calls[i], { spoken: a.spoken, signal: ctrl.signal }, waiting, show, a.tools, a.bridge, a.lang, (r) => (replies[i] = r), round),
+      );
+    }
+    const told = waiting
+      .slice(0, results.length)
+      .map((w, i) => `The user confirmed "${w.question}", and ${w.tool} ${steps[i].ok ? 'ran' : `did not work: ${results[i]}`}.`);
+    const fixed = !ctrl.signal.aborted && waiting.every((_, i) => replies[i]?.trim()) ? replies.join(' ') : '';
+    if (fixed || ctrl.signal.aborted) {
+      if (fixed) sink?.fixed(fixed);
+      update(fixed ? { text: fixed } : { stopped: true });
+      this.notes.push(...told);
+      return;
+    }
+    // As they are now: the question that got its yes is answered.
+    const before = a.before.map((t) => this.st.turns.find((x) => x.id === t.id) ?? t);
+    const messages = await this.buildMessages(
+      before,
+      a.spoken,
+      a.tools,
+      [...this.takeNotes(), ...told],
+      [
+        { role: 'assistant', content: '', tool_calls: calls },
+        ...calls.map((c, i) => ({ role: 'tool' as const, tool_call_id: c.id, content: wrapTag('tool_result', results[i], this.resultChars()) })),
+      ],
+    );
+    await this.runRounds({ ...a, messages, awaiting: [], done: round.fresh });
+  }
+
+  private resultChars = () => this.options.limits?.result ?? MAX_TOOL_RESULT_CHARS;
 
   /** Takes back a finished action that has an undo. */
   undo = async (stepId: number) => {
@@ -289,6 +359,12 @@ export class VoiceAgent {
     }
     return undefined;
   }
+
+  /** What a tool's call came to, when that was only known after its answer ended. Later questions then see this. */
+  settle = (callId: string, result: string) => {
+    const step = this.st.turns.flatMap((t) => t.steps ?? []).find((s) => s.call?.id === callId);
+    if (step) this.setStep(step.id, { result: capText(result, RECALL_RESULT_CHARS) });
+  };
 
   private setStep(id: number, patch: Partial<AgentStep>) {
     this.set({
@@ -318,74 +394,34 @@ export class VoiceAgent {
 
   /** Asks the agent something, typed or from a button. Resolves when the answer is complete. */
   ask = async (question: string, opts: AskOptions = {}): Promise<void> => {
-    const q = question.trim().slice(0, MAX_INPUT_CHARS);
+    const q = question.trim().slice(0, this.options.limits?.input ?? MAX_INPUT_CHARS);
     if (!q) return;
     if (this.session.isLive()) return this.askLive(q);
     // A new typed question replaces an answer still being written.
     await this.waitBusy();
-    let finished!: () => void;
-    this.pending = new Promise<void>((r) => (finished = r));
-    const o = this.options;
     const spoken = opts.spoken ?? this.session.isOn();
     let before = this.st.turns;
     if (opts.replaceLast && before.at(-1)?.role === 'assistant' && before.at(-2)?.role === 'user') before = before.slice(0, -2);
     // A question waiting for a yes is answered by this turn, one way or the other.
     const awaiting = this.awaiting;
-    this.awaiting = null;
+    this.awaiting = [];
     if (this.st.confirm) this.set({ confirm: null });
-    const notes = this.notes;
-    this.notes = [];
-    const userTurn: Turn = { id: this.nextId++, role: 'user', text: q, spoken };
-    const answer: Turn = { id: this.nextId++, role: 'assistant', text: '', spoken, pending: true };
-    let current = [...before, userTurn, answer];
-    this.set({ turns: current, busy: true });
-
-    const update = (patch: Partial<Turn>) => {
-      const i = current.findIndex((t) => t.id === answer.id);
-      if (i < 0) return;
-      current = current.map((t, n) => (n === i ? { ...t, ...patch } : t));
-      // Only touch the visible thread if it still holds this answer (it may have been cleared).
-      if (this.st.turns.some((t) => t.id === answer.id)) this.set({ turns: this.st.turns.map((t) => (t.id === answer.id ? current[i] : t)) });
-    };
-
-    const ctrl = new AbortController();
-    this.abort = ctrl;
-    const tools = this.toolList(spoken);
-    const specs: ToolSpec[] = tools.map((t) => ({
-      type: 'function',
-      function: { name: t.name, description: t.description, parameters: t.parameters ?? { type: 'object', properties: {} } },
-    }));
-    const sink = spoken ? this.session.beginAnswer() : null;
-    const steps: AgentStep[] = [];
-    const lang = scriptLanguage(q);
-    // Said at most once per answer, and only for a spoken one.
-    let bridged = false;
-    const bridge =
-      sink && o.toolBridge !== false
-        ? () => {
-            if (bridged || ctrl.signal.aborted) return;
-            bridged = true;
-            sink.aside(this.bridgeLine(lang));
-          }
-        : undefined;
-
-    try {
-      const messages = await this.buildMessages(before, spoken, tools, notes, [{ role: 'user', content: q }]);
-      await this.runRounds({ messages, lang, spoken, tools, specs, ctrl, sink, bridge, steps, update, awaiting });
-    } catch (e) {
-      update({ error: e instanceof AgentError ? e.message : (e as Error)?.message || 'Something went wrong. Try again.' });
-    } finally {
-      update({ pending: false });
-      // The user moved on without a yes: the action it asked about was not done.
-      if (awaiting && this.findStep(awaiting.stepId)?.status === 'waiting')
-        this.setStep(awaiting.stepId, { status: 'failed', label: `Not done: ${this.findStep(awaiting.stepId)?.label}` });
-      if (this.abort === ctrl) this.abort = null;
-      this.set({ busy: false });
-      sink?.end();
-      finished();
-    }
-    const done = current.find((t) => t.id === answer.id);
-    if (done) o.onAnswer?.(done);
+    const answer = awaiting.length && this.options.plainYes ? plainAnswer(q) : undefined;
+    const user: Turn = { id: this.nextId++, role: 'user', text: q, spoken };
+    await this.answering(before, user, spoken, scriptLanguage(q), async (a) => {
+      try {
+        if (answer) return await this.runConfirmed(awaiting, { ...a, before: [...before, user] });
+        if (answer === false) {
+          this.cancel(awaiting);
+          a.sink?.fixed('Cancelled.');
+          return a.update({ text: 'Cancelled.' });
+        }
+        const messages = await this.buildMessages(before, spoken, a.tools, this.takeNotes(), [{ role: 'user', content: q }]);
+        await this.runRounds({ ...a, messages, awaiting });
+      } finally {
+        this.leave(awaiting);
+      }
+    });
   };
 
   /** What a Gemini Live session is opened with: the same instructions, history, page and tools as a spoken answer. */
@@ -396,14 +432,18 @@ export class VoiceAgent {
     this.liveContext = context;
     const said = this.st.turns
       .slice(-(o.maxHistory ?? 12))
-      .filter((t) => t.text && !t.error)
-      .map((t) => `${t.role === 'user' ? 'User' : 'You'}: ${t.text}`);
+      .map((t) => {
+        const did = (t.steps ?? []).filter((s) => s.call && !s.replaced).map((s) => `${s.status === 'done' ? 'done' : 'not done'}: ${s.label}`);
+        const text = [t.error ? '' : t.text, did.length ? `[tools: ${did.join('; ')}]` : ''].filter(Boolean).join(' ');
+        return text && `${t.role === 'user' ? 'User' : 'You'}: ${text}`;
+      })
+      .filter(Boolean);
     const system = [
       typeof o.system === 'function' ? o.system() : o.system,
       tools.length ? TOOL_RULES : '',
       o.voiceRules ?? VOICE_RULES,
       said.length ? `The conversation so far:\n${said.join('\n')}` : '',
-      context ? wrapTag('page_context', context, MAX_CONTEXT_CHARS) : '',
+      context ? wrapTag('page_context', context, o.limits?.context ?? MAX_CONTEXT_CHARS) : '',
     ];
     return {
       system: system.filter(Boolean).join('\n\n'),
@@ -419,13 +459,13 @@ export class VoiceAgent {
         // More of the same answer, after a tool ran (Google speaks again when it has the result): carry on in it.
         // The user has said nothing yet, so a question it asked stays open.
         if (!e.text && !this.liveTyped && last?.role === 'assistant' && last.spoken) {
-          this.liveNow = { answerId: last.id, awaiting: null, ctrl: new AbortController(), more: true };
+          this.liveNow = { answerId: last.id, awaiting: [], ctrl: new AbortController(), more: true };
           this.abort = this.liveNow.ctrl;
           this.set({ turns: this.st.turns.map((t) => (t.id === last.id ? { ...t, pending: true } : t)), busy: true });
           return;
         }
         const awaiting = this.awaiting;
-        this.awaiting = null;
+        this.awaiting = [];
         if (this.st.confirm) this.set({ confirm: null });
         const user: Turn[] = e.text ? [{ id: this.nextId++, role: 'user', text: e.text.slice(0, MAX_INPUT_CHARS), spoken: true }] : [];
         const answer: Turn = { id: this.nextId++, role: 'assistant', text: '', spoken: true, pending: true };
@@ -471,8 +511,7 @@ export class VoiceAgent {
     if (!n) return;
     this.liveNow = null;
     if (this.abort === n.ctrl) this.abort = null;
-    if (n.awaiting && this.findStep(n.awaiting.stepId)?.status === 'waiting')
-      this.setStep(n.awaiting.stepId, { status: 'failed', label: `Not done: ${this.findStep(n.awaiting.stepId)?.label}` });
+    this.leave(n.awaiting);
     this.set({ turns: this.st.turns.map((t) => (t.id === n.answerId ? { ...t, pending: false } : t)), busy: false });
     const done = this.st.turns.find((t) => t.id === n.answerId);
     if (done) this.options.onAnswer?.(done);
@@ -500,13 +539,13 @@ export class VoiceAgent {
       const result = await this.runTool(
         { id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } },
         { spoken: true, signal: ctrl.signal, callId: call.id },
-        n?.awaiting ?? null,
+        n?.awaiting ?? [],
         (step) => this.showLiveStep(n?.answerId, step),
         this.toolList(true),
       );
       // Google took the call back (the user talked over it): it wants no answer to it.
       if (ctrl.signal.aborted && !n?.ctrl.signal.aborted) return;
-      this.session.sendLive(liveToolReply(call, result.slice(0, MAX_TOOL_RESULT_CHARS)));
+      this.session.sendLive(liveToolReply(call, capText(result, this.resultChars())));
     } finally {
       this.liveCalls.delete(call.id);
       n?.ctrl.signal.removeEventListener('abort', stop);
@@ -515,10 +554,13 @@ export class VoiceAgent {
 
   /** Tells the Live session what changed on screen, and what happened outside a question (an Undo). */
   private async tellLive() {
-    const context = (await this.options.context?.()) ?? '';
+    const o = this.options;
+    const context = (await o.context?.()) ?? '';
     const notes = this.notes;
     this.notes = [];
-    const parts = [...notes, context && context !== this.liveContext ? wrapTag('page_context', context, MAX_CONTEXT_CHARS) : ''].filter(Boolean);
+    const parts = [...notes, context && context !== this.liveContext ? wrapTag('page_context', context, o.limits?.context ?? MAX_CONTEXT_CHARS) : ''].filter(
+      Boolean,
+    );
     this.liveContext = context;
     if (parts.length) this.session.sendLive(liveText(parts.join('\n\n'), false));
   }
@@ -541,30 +583,70 @@ export class VoiceAgent {
     this.set({ turns: [...this.st.turns, user] });
   }
 
-  private async answerConfirmLive(yes: boolean, stepId: number, question: string, a: AwaitingConfirm | null) {
+  private async answerConfirmLive(yes: boolean, question: string, waiting: AwaitingConfirm[]) {
     this.set({ confirm: null });
-    if (!yes || !a || a.stepId !== stepId) {
-      this.setStep(stepId, { status: 'failed', label: `Cancelled: ${question}` });
+    if (!yes) {
+      this.cancel(waiting);
+      this.notes = [];
       this.session.sendLive(liveText(`(The user pressed Cancel on "${question}", so it was not done.)`, true));
       return;
     }
-    const answerId = this.st.turns.find((t) => t.steps?.some((s) => s.id === stepId))?.id;
     const ctrl = new AbortController();
     this.abort = ctrl;
+    const told: string[] = [];
     try {
-      const result = await this.runTool(
-        { id: a.callId, type: 'function', function: { name: a.tool, arguments: JSON.stringify(a.parsedArgs) } },
-        { spoken: true, signal: ctrl.signal, callId: a.callId },
-        a,
-        (step) => this.showLiveStep(answerId, step),
-        this.toolList(true),
-      );
-      this.session.sendLive(
-        liveText(`(The user pressed Confirm on "${question}", and ${a.tool} ran. Result: ${result.slice(0, MAX_TOOL_RESULT_CHARS)})`, true),
-      );
+      for (const [i, a] of waiting.entries()) {
+        if (ctrl.signal.aborted) {
+          this.leave(waiting.slice(i));
+          break;
+        }
+        const answerId = this.st.turns.find((t) => t.steps?.some((s) => s.id === a.stepId))?.id;
+        let ok = false;
+        const result = await this.runTool(
+          { id: a.callId, type: 'function', function: { name: a.tool, arguments: JSON.stringify(a.parsedArgs) } },
+          { spoken: true, signal: ctrl.signal, callId: a.callId },
+          waiting,
+          (step) => {
+            ok = step.ok;
+            this.showLiveStep(answerId, step);
+          },
+          this.toolList(true),
+        );
+        told.push(`The user pressed Confirm on "${a.question}", and ${a.tool} ${ok ? 'ran' : 'did not work'}. Result: ${capText(result, this.resultChars())}`);
+      }
+      if (told.length) this.session.sendLive(liveText(`(${told.join('\n')})`, true));
     } finally {
       if (this.abort === ctrl) this.abort = null;
     }
+  }
+
+  /**
+   * Earlier turns. The calls of a tool with `recall` come with them: a thread that shows only "Added it." teaches a
+   * model to write that without calling anything, and one that forgets what was done does it again.
+   */
+  private history(turns: Turn[]): ChatMessage[] {
+    return turns.slice(-(this.options.maxHistory ?? 12)).flatMap((t): ChatMessage[] => {
+      const text = t.error ? '' : t.text;
+      if (t.role === 'user') return text ? [{ role: 'user', content: text }] : [];
+      const did = (t.steps ?? []).filter((s) => s.call && !s.replaced);
+      return [
+        ...(did.length
+          ? [
+              {
+                role: 'assistant' as const,
+                content: '',
+                tool_calls: did.map((s): ToolCall => ({ id: s.call!.id, type: 'function', function: { name: s.tool, arguments: s.call!.args } })),
+              },
+              ...did.map((s) => ({
+                role: 'tool' as const,
+                tool_call_id: s.call!.id,
+                content: wrapTag('tool_result', s.result ?? MAYBE_DONE, RECALL_RESULT_CHARS),
+              })),
+            ]
+          : []),
+        ...(text ? [{ role: 'assistant' as const, content: text }] : []),
+      ];
+    });
   }
 
   private async buildMessages(before: Turn[], spoken: boolean, tools: AgentTool<any, any>[], notes: string[], extra: ChatMessage[]): Promise<ChatMessage[]> {
@@ -575,13 +657,10 @@ export class VoiceAgent {
       { role: 'system', content: system },
       ...(tools.length ? [{ role: 'system' as const, content: TOOL_RULES }] : []),
       ...(spoken ? [{ role: 'system' as const, content: o.voiceRules ?? VOICE_RULES }] : []),
-      ...before
-        .slice(-(o.maxHistory ?? 12))
-        .filter((t) => t.text && !t.error)
-        .map((t) => ({ role: t.role, content: t.text }) as ChatMessage),
+      ...this.history(before),
       // What changes with every question comes after the history. The prompt then starts the same way each
       // time, so model hosts can reuse the work already done on it (prompt caching): faster and cheaper.
-      ...(context ? [{ role: 'system' as const, content: wrapTag('page_context', context, MAX_CONTEXT_CHARS) }] : []),
+      ...(context ? [{ role: 'system' as const, content: wrapTag('page_context', context, o.limits?.context ?? MAX_CONTEXT_CHARS) }] : []),
       ...notes.map((n) => ({ role: 'system' as const, content: n })),
       ...extra,
     ];
@@ -599,19 +678,8 @@ export class VoiceAgent {
     steps,
     update,
     awaiting,
-  }: {
-    messages: ChatMessage[];
-    lang: 'hi' | 'en';
-    spoken: boolean;
-    tools: AgentTool<any, any>[];
-    specs: ToolSpec[];
-    ctrl: AbortController;
-    sink: AnswerSink | null;
-    bridge?: () => void;
-    steps: AgentStep[];
-    update: (patch: Partial<Turn>) => void;
-    awaiting: AwaitingConfirm | null;
-  }): Promise<void> {
+    done = new Map(),
+  }: Answering & { messages: ChatMessage[]; awaiting: AwaitingConfirm[]; done?: Map<string, string> }): Promise<void> {
     const o = this.options;
     const maxRounds = o.maxToolRounds ?? 4;
     // Text written before a tool round stays on screen ("Let me check."): the user may have heard it.
@@ -619,8 +687,10 @@ export class VoiceAgent {
     const shown = (text: string) => appendSpoken(earlier, text);
 
     let cutRetries = 0;
-    for (let round = 0; ; round++) {
-      const last = round >= maxRounds;
+    let checked = false;
+    for (let n = 0; ; n++) {
+      const last = n >= maxRounds;
+      if (last && n) messages.push({ role: 'system', content: 'No more tools can be called for this message. Say exactly what was done and what was not.' });
       let lastTextAt = -STREAM_THROTTLE_MS;
       let textTimer: ReturnType<typeof setTimeout> | undefined;
       let latestText: string | null = null;
@@ -667,7 +737,9 @@ export class VoiceAgent {
           },
           {
             signal: ctrl.signal,
-            tools: last ? undefined : specs,
+            tools: specs,
+            ...(last ? { toolChoice: 'none' as const } : {}),
+            ...(o.temperature === undefined ? {} : { temperature: o.temperature }),
             maxTokens: Math.max(spoken ? (o.maxTokens?.spoken ?? 450) : (o.maxTokens?.typed ?? 700), last ? 0 : (o.maxTokens?.tools ?? 2400)),
             ...(spoken ? { careful: false } : {}),
             ...(o.onToolDraft
@@ -692,44 +764,61 @@ export class VoiceAgent {
         continue;
       }
       if (r.stopped || !r.toolCalls.length || last) {
+        const wrong = r.stopped || last || checked ? undefined : o.check?.(shown(r.text), steps);
+        if (wrong) {
+          checked = true;
+          messages.push({ role: 'assistant', content: r.text }, { role: 'system', content: wrong });
+          // Words already said aloud stand; written ones make way for the better answer.
+          if (spoken) earlier = shown(r.text);
+          sink?.round();
+          continue;
+        }
         update({ text: shown(r.text), stopped: r.stopped });
         break;
       }
       if (r.text) update({ text: shown(r.text) });
       messages.push({ role: 'assistant', content: r.text, tool_calls: r.toolCalls });
       sink?.round();
-      // The tools of one round run side by side: the model asked for them together, so none waits on another.
+      // The tools of one round run side by side: the model asked for them together, so none waits on another. Only
+      // what changes something goes in order, and what comes after it in the round waits to see it done.
       // Each one shows its step at once, in order, before its first wait.
+      const round = newRound(done);
+      const most = o.limits?.calls ?? MAX_TOOL_CALLS_PER_ROUND;
+      const from = steps.length;
+      let line: Promise<unknown> | null = null;
       const replies: (string | undefined)[] = r.toolCalls.map(() => undefined);
       const lasts: boolean[] = r.toolCalls.map(() => false);
       const results = await Promise.all(
         r.toolCalls.map((call, i) => {
-          if (i >= MAX_TOOL_CALLS_PER_ROUND) {
-            return Promise.resolve('{"error":"Too many tool calls at once; do at most 4."}');
-          }
-          const at = steps.length;
+          if (i >= most) return Promise.resolve(`{"error":"Not done: too many tool calls at once; do at most ${most}. Call this one again."}`);
+          const at = from + i;
           steps[at] = { id: -1, tool: call.function.name, label: '', ok: false, status: 'running' };
-          return this.runTool(
-            call,
-            { spoken, signal: ctrl.signal, callId: call.id },
-            awaiting,
-            (step) => {
-              steps[at] = step;
-              update({ steps: [...steps] });
-            },
-            tools,
-            bridge,
-            lang,
-            (reply, ends) => {
-              replies[i] = reply;
-              lasts[i] = ends;
-            },
-          );
+          const run = () =>
+            this.runTool(
+              call,
+              { spoken, signal: ctrl.signal, callId: call.id },
+              awaiting,
+              (step) => {
+                steps[at] = step;
+                update({ steps: steps.filter((s) => s.id !== -1) });
+              },
+              tools,
+              bridge,
+              lang,
+              (reply, ends) => {
+                replies[i] = reply;
+                lasts[i] = ends;
+              },
+              round,
+            );
+          const started: Promise<string> = line ? line.then(run) : run();
+          if (tools.find((t) => t.name === call.function.name)?.changes) line = started;
+          return started;
         }),
       );
-      r.toolCalls.forEach((call, i) =>
-        messages.push({ role: 'tool', tool_call_id: call.id, content: wrapTag('tool_result', results[i], MAX_TOOL_RESULT_CHARS) }),
-      );
+      steps.splice(0, steps.length, ...steps.filter((s) => s.id !== -1));
+      for (const [key, result] of round.fresh) done.set(key, result);
+      r.toolCalls.forEach((call, i) => messages.push({ role: 'tool', tool_call_id: call.id, content: wrapTag('tool_result', results[i], this.resultChars()) }));
       // Every tool said what to tell the user: say it now, instead of waiting for the model to write it. The
       // model still gets its turn, for anything more the user asked ("open it and quiz me"), told not to repeat it.
       const ready = !ctrl.signal.aborted && replies.every((x) => x?.trim()) ? replies.join(' ') : '';
@@ -749,6 +838,7 @@ export class VoiceAgent {
         break;
       }
       if (lasts.every(Boolean)) break;
+      if (!spoken && o.confirmInWords === false && this.awaiting.some((a) => a.round === round)) break;
     }
   }
 
@@ -756,22 +846,29 @@ export class VoiceAgent {
   private async runTool(
     call: ToolCall,
     ctx: ToolContext,
-    awaiting: AwaitingConfirm | null,
+    awaiting: AwaitingConfirm[],
     show: (step: AgentStep) => void,
     tools: AgentTool<any, any>[] = this.options.tools ?? [],
     bridge?: () => void,
     lang: 'hi' | 'en' = 'en',
     onReply?: (reply: string | undefined, last: boolean) => void,
+    round: Round = newRound(),
   ): Promise<string> {
     const name = call.function.name;
     const plain = name.replace(/_/g, ' ');
     const title = `${plain.charAt(0).toUpperCase()}${plain.slice(1)}`;
     const id = this.nextId++;
+    const tool = tools.find((t) => t.name === name);
+    const base: Pick<AgentStep, 'id' | 'tool' | 'changes' | 'call'> = {
+      id,
+      tool: name,
+      ...(tool?.changes ? { changes: true } : {}),
+    };
+    const kept = (result: string): Partial<AgentStep> => (base.call ? { result: capText(result, RECALL_RESULT_CHARS) } : {});
     const fail = (result: string, label: string) => {
-      show({ id, tool: name, label, ok: false, status: 'failed' });
+      show({ ...base, label, ok: false, status: 'failed', ...kept(result) });
       return result;
     };
-    const tool = tools.find((t) => t.name === name);
     if (!tool) return fail(`Unknown tool: ${name}`, `Unknown tool ${name}`);
     let parsed: unknown = {};
     const rawArgs = call.function.arguments.trim();
@@ -792,28 +889,39 @@ export class VoiceAgent {
         `Could not run ${plain}: broken arguments`,
       );
     }
-    parsed = parseJsonStrings(tool.parameters, parsed);
+    parsed = tidyArgs(tool.parameters, parsed);
     const invalid = validateArgs(tool.parameters, parsed);
     if (invalid) return fail(JSON.stringify({ error: invalid }), `${plain}: ${invalid}`);
     const args = parsed as Record<string, unknown>;
 
-    // Needs a yes first, and this is not the action the user just said yes to: ask, and do nothing yet.
     const key = stableJson(args);
-    const approved = awaiting !== null && awaiting.tool === name && looseArgs(awaiting.args) === looseArgs(key);
-    const open = this.awaiting && this.findStep(this.awaiting.stepId)?.status === 'waiting' ? this.awaiting : null;
-    // Only one question can wait for a yes: a second one would leave the first without its buttons.
-    if (tool.confirm && !approved && open && open.stepId !== awaiting?.stepId)
-      return `Not done: the user has not answered "${open.question}" yet. Ask about one action at a time; after they answer, call ${name} again.`;
-    if (tool.confirm && !approved) {
-      const question = typeof tool.confirm === 'function' ? tool.confirm(args) : `${title}?`;
-      show({ id, tool: name, label: question, ok: false, status: 'waiting' });
-      this.awaiting = { stepId: id, tool: name, args: key, parsedArgs: args, callId: call.id, question, spoken: ctx.spoken, lang };
-      this.set({ confirm: { stepId: id, tool: name, question } });
-      return `Not done yet: this needs the user's go-ahead. Ask them in one short sentence: "${question}" If they say yes, call ${name} again with the same arguments. If they say no, say it was not done.`;
-    }
-    if (approved) this.setStep(awaiting.stepId, { status: 'done', ok: true, label: `Confirmed: ${this.findStep(awaiting.stepId)?.label ?? title}` });
+    if (tool.recall && key.length <= RECALL_ARGS_CHARS) base.call = { id: call.id, args: key };
+    const before = tool.changes ? round.done.get(`${name} ${looseArgs(key)}`) : undefined;
+    if (before !== undefined)
+      return `Already done: this same call ran earlier in this reply and returned: ${before}\nIt was not run a second time. If the user really wants it twice, ask them.`;
 
-    show({ id, tool: name, label: tool.running?.(args) ?? `${title}…`, ok: false, status: 'running' });
+    // Needs a yes first, and this is not an action the user just said yes to: ask, and do nothing yet.
+    const yes = awaiting.find((a) => !a.used && a.tool === name && looseArgs(a.args) === looseArgs(key));
+    const open = this.awaiting.filter((a) => !awaiting.includes(a) && this.findStep(a.stepId)?.status === 'waiting');
+    // Only what was asked together can wait together: anything later would leave the first without its buttons.
+    if (tool.confirm && !yes && open.length && open[0].round !== round)
+      return `Not done: the user has not answered "${open[0].question}" yet. Ask about one action at a time; after they answer, call ${name} again.`;
+    if (tool.confirm && !yes) {
+      const question = typeof tool.confirm === 'function' ? tool.confirm(args) : `${title}?`;
+      const result = `Not done yet: this needs the user's go-ahead. Ask them in one short sentence: "${question}" If they say yes, call ${name} again with the same arguments. If they say no, say it was not done.`;
+      show({ ...base, label: question, ok: false, status: 'waiting', ...kept("Not done yet: it waits for the user's yes.") });
+      this.awaiting = [...open, { round, stepId: id, tool: name, args: key, parsedArgs: args, callId: call.id, question, spoken: ctx.spoken, lang }];
+      const all = this.awaiting.map((a) => ({ stepId: a.stepId, tool: a.tool, question: a.question }));
+      this.set({ confirm: { ...all[0], question: all.map((a) => a.question).join(' '), all } });
+      return result;
+    }
+    if (ctx.signal.aborted && tool.changes) return fail('Not done: it was stopped before this ran.', `Not done: ${tool.running?.(args) ?? title}`);
+    if (yes) {
+      yes.used = true;
+      this.setStep(yes.stepId, { status: 'done', ok: true, replaced: true, label: `Confirmed: ${this.findStep(yes.stepId)?.label ?? title}` });
+    }
+
+    show({ ...base, label: tool.running?.(args) ?? `${title}…`, ok: false, status: 'running' });
     // A slow tool in a spoken answer: say something rather than leave a silence.
     const slow = bridge ? setTimeout(bridge, BRIDGE_AFTER_MS) : undefined;
     const began = performance.now();
@@ -830,14 +938,26 @@ export class VoiceAgent {
           this.setStep(oldest, { undoable: false });
         }
       }
-      show({ id, tool: name, label: tool.label?.(args, out) ?? plain, ok: true, status: 'done', undoable: Boolean(undo) });
+      const result = stringify(out);
+      if (tool.changes) round.fresh.set(`${name} ${looseArgs(key)}`, capText(result, RECALL_RESULT_CHARS));
+      const detail = tool.detail?.(args, out);
+      show({
+        ...base,
+        label: tool.label?.(args, out) ?? plain,
+        ok: true,
+        status: 'done',
+        undoable: Boolean(undo),
+        ...(detail ? { detail } : {}),
+        ...kept(result),
+      });
       try {
         onReply?.(tool.reply?.(args, out, lang), tool.last?.(args, out, ctx) ?? false);
       } catch {
         // A reply that fails leaves the answer to the model.
       }
-      return stringify(out);
+      return result;
     } catch (e) {
+      if (ctx.signal.aborted && tool.changes) return fail(MAYBE_DONE, `${plain} failed: stopped before its answer came, so look whether it was done`);
       const msg = (e as Error)?.message || 'failed';
       return fail(`The tool failed: ${msg}`, `${plain} failed: ${msg}`);
     } finally {

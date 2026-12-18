@@ -184,7 +184,7 @@ describe('prompt-injection hygiene & schema validation', () => {
     expect(run).toHaveBeenCalledTimes(4);
     const toolMsgs = bodies[1].messages.filter((m) => m.role === 'tool');
     expect(toolMsgs).toHaveLength(5);
-    expect(toolMsgs[4].content).toBe('<tool_result>{"error":"Too many tool calls at once; do at most 4."}</tool_result>');
+    expect(toolMsgs[4].content).toBe('<tool_result>{"error":"Not done: too many tool calls at once; do at most 4. Call this one again."}</tool_result>');
   });
 
   it('refuses missing required param or wrong primitive type without running the tool', async () => {

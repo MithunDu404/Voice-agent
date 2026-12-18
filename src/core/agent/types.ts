@@ -29,6 +29,15 @@ export interface AgentTool<A = Record<string, unknown>, R = any> {
    * and the model is not asked again.
    */
   last?: (args: A, result: R, ctx: ToolContext) => boolean;
+  /**
+   * It changes something for good, so it is run with care: the ones of a round run one after another, in order, and
+   * the same call made again later in the same answer is not run twice.
+   */
+  changes?: boolean;
+  /** Later questions see this tool's calls and what came back, not only the words written about them. */
+  recall?: boolean;
+  /** What came back, in words for the user. Kept with the step. */
+  detail?: (args: A, result: R) => string | undefined;
 }
 
 /** A tool call the model is still writing. `args` is the JSON so far, so it usually ends in the middle. */
@@ -56,13 +65,26 @@ export interface AgentStep {
   status: 'running' | 'waiting' | 'done' | 'failed' | 'undone';
   /** It can be taken back with undo(id). */
   undoable?: boolean;
+  /** The tool changes something (its `changes`). */
+  changes?: boolean;
+  /** What came back, in words for the user (the tool's `detail`). */
+  detail?: string;
+  /** The call and its result, for a tool with `recall`. */
+  call?: { id: string; args: string };
+  result?: string;
+  /** The user said yes to it: the step that then ran stands for it. */
+  replaced?: boolean;
 }
 
-/** An action that waits for the user's yes. */
-export interface PendingConfirm {
+interface PendingAction {
   stepId: number;
   tool: string;
   question: string;
+}
+
+/** What waits for the user's yes. One answer may ask for several things at once: one yes or no counts for `all`. */
+export interface PendingConfirm extends PendingAction {
+  all: PendingAction[];
 }
 
 export interface Turn {
@@ -101,6 +123,22 @@ export interface AgentOptions {
    * tool call (a batch of edits) must fit in it whole. Default 2400.
    */
   maxTokens?: { typed?: number; spoken?: number; tools?: number };
+  /** How much is sent to the model, in characters, and how many tools may run in one round. */
+  limits?: { input?: number; context?: number; result?: number; calls?: number };
+  /** How freely the model words things. Lower is steadier. Default 0.4. */
+  temperature?: number;
+  /**
+   * false: a typed answer ends where an action waits for a yes, because the screen asks. Default true: the model
+   * also asks in words. A spoken answer always does.
+   */
+  confirmInWords?: boolean;
+  /** A message that is only a yes or a no ("ok do it", "haan kar do", "नहीं") answers what waits, without the model. */
+  plainYes?: boolean;
+  /**
+   * Looks at a finished answer before it stands. Words returned here go to the model, which then gets one more try:
+   * for an answer that says something was done when no tool did it.
+   */
+  check?: (text: string, steps: AgentStep[]) => string | undefined;
   /** Buttons on the voice screen. Pressing one is the same as saying it. */
   suggestions?: Suggestion[];
   /** Called while the model writes a tool call, so the app can get ready or show what there is so far. */

@@ -146,6 +146,8 @@ export interface StreamOptions {
   /** Let the model think first. Slower; not used for spoken answers. */
   careful?: boolean;
   tools?: ToolSpec[];
+  /** none: the tools are described, as earlier calls need, but may not be called. */
+  toolChoice?: 'auto' | 'none';
   temperature?: number;
   /** Gets each tool call as it grows. */
   onToolCall?: (call: ToolCall) => void;
@@ -156,7 +158,7 @@ export interface StreamOptions {
  * Aborting the signal keeps what has arrived and resolves with stopped: true.
  */
 export async function streamChat(messages: ChatMessage[], onText: (text: string) => void, opts: StreamOptions = {}): Promise<StreamResult> {
-  const { signal, maxTokens = 700, careful = getSettings().careful, tools, temperature = 0.4 } = opts;
+  const { signal, maxTokens = 700, careful = getSettings().careful, tools, toolChoice = 'auto', temperature = 0.4 } = opts;
   const { url, headers } = await target();
   const routing = chatRouting();
   const model = usableChatModel();
@@ -194,7 +196,7 @@ export async function streamChat(messages: ChatMessage[], onText: (text: string)
         // Which company runs the model matters more than anything else for the wait: see config.ts.
         ...(routing ? { provider: routing } : {}),
         usage: { include: true },
-        ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+        ...(tools?.length ? { tools, tool_choice: toolChoice } : {}),
       }),
     });
   } catch (e) {
@@ -218,7 +220,18 @@ export async function streamChat(messages: ChatMessage[], onText: (text: string)
   let stopped = false;
   let finishReason = '';
   // Tool calls arrive in pieces: the first piece has the id and name, later ones add to the arguments.
+  // Some hosts leave out the index, or give every call the same one: a new id then starts a new call.
   const calls: ToolCall[] = [];
+  const at = new Map<number, ToolCall>();
+  let current: ToolCall | undefined;
+  const callFor = (index: number | undefined, id: string | undefined): ToolCall => {
+    const known = index === undefined ? current : at.get(index);
+    if (known && (!id || !known.id || known.id === id)) return known;
+    const made: ToolCall = { id: id ?? '', type: 'function', function: { name: '', arguments: '' } };
+    calls.push(made);
+    if (index !== undefined) at.set(index, made);
+    return made;
+  };
   try {
     for (;;) {
       arm(IDLE_MS);
@@ -238,7 +251,7 @@ export async function streamChat(messages: ChatMessage[], onText: (text: string)
               finish_reason?: string | null;
               delta?: {
                 content?: string | null;
-                tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[];
+                tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
               };
             }[];
             usage?: { cost?: number };
@@ -246,7 +259,8 @@ export async function streamChat(messages: ChatMessage[], onText: (text: string)
           };
           if (j.error) throw new AgentError(`The model service said: ${j.error.message ?? 'error'}`, 'server');
           for (const tc of j.choices?.[0]?.delta?.tool_calls ?? []) {
-            const c = (calls[tc.index] ??= { id: '', type: 'function', function: { name: '', arguments: '' } });
+            const c = callFor(tc.index, tc.id);
+            current = c;
             if (tc.id) c.id = tc.id;
             if (tc.function?.name) c.function.name += tc.function.name;
             if (tc.function?.arguments) c.function.arguments += tc.function.arguments;
@@ -278,7 +292,7 @@ export async function streamChat(messages: ChatMessage[], onText: (text: string)
     signal?.removeEventListener('abort', onAbort);
     addChatUsage(cost);
   }
-  const toolCalls = calls.filter((c) => c?.function.name);
+  const toolCalls = calls.filter((c) => c.function.name).map((c, i) => (c.id ? c : { ...c, id: `call_${Date.now()}_${i}` }));
   const truncated = finishReason === 'length';
   const fromText = toolCallsFromText(text);
   if (fromText) {

@@ -89,13 +89,18 @@ For Next.js, Express and other servers, see [docs/INTEGRATION.md](docs/INTEGRATI
 | `context()` | Fresh facts for each question, such as the current page, the selection, or the visible data. It may be async. |
 | `tools` | `{ name, description, parameters (JSON Schema), run(args, {spoken, signal}), label?(args, result), running?(args), confirm?, undo?(args, result) }`. `run` returns a string or anything JSON-able, and throws an `Error` on failure (the model is told the reason). |
 
-Tools that delete, send or pay should set `confirm` (`true`, or a function that writes the question, such as ``({ id }) => `Remove task ${id}?` ``). The agent then asks out loud, the screen shows Confirm and Cancel, and the tool runs only when the user says yes or presses Confirm in the very next turn. A tool with `undo` gets an Undo button on its step. While a tool runs, its step shows a spinner and the `running` line.
+Tools that delete, send or pay should set `confirm` (`true`, or a function that writes the question, such as ``({ id }) => `Remove task ${id}?` ``). The agent then asks out loud, the screen shows Confirm and Cancel, and the tool runs only when the user says yes or presses Confirm in the very next turn. A tool with `undo` gets an Undo button on its step. While a tool runs, its step shows a spinner and the `running` line. Several tools that need a yes in one round wait under one question (`confirm.all`).
+
+More for tools that reach other systems: `changes` (it changes something: such calls run in order, and the same call is not repeated in a later round), `recall` (the call and its result stay in the history, so later turns know what was really done), `detail(args, result)` (the result in a line, for the step).
 
 Optional settings:
 - `keyterms`: words the recognizer should expect, up to 40.
 - `suggestions`: buttons on the voice screen.
 - `voiceRules`: replaces the spoken-answer rules.
 - `maxToolRounds`: default 4.
+- `limits`: `{ input, context, result, calls }`, the most characters of a question, the context and a tool's result, and the most calls in a round. `temperature`: for the model.
+- `check(text, steps)`: looks at a finished answer; a string sends it back to the model once with that reason.
+- `plainYes`: a message that is only a yes or no (English, Hindi, Hinglish) answers the waiting question without the model. `confirmInWords: false`: the model adds no words of its own to the question.
 - `maxHistory`: default 12.
 - `maxTokens`: `{ typed, spoken }`.
 - `onToolDraft({ id, tool, args })`: called while the model writes a tool call, with the JSON so far, so the app can show it growing. `id` is `ctx.callId` when the tool runs.

@@ -5,6 +5,7 @@ export {
   type AgentTool,
   type AskOptions,
   BRIDGE_AFTER_MS,
+  type PendingConfirm,
   type Suggestion,
   type ToolContext,
   type ToolDraft,
@@ -13,6 +14,7 @@ export {
   voiceSpeedTool,
 } from './agent/agent.ts';
 export { AgentError, type ChatMessage, chatRouting, type StreamOptions, type StreamResult, streamChat, type ToolCall, type ToolSpec } from './agent/chat.ts';
+export { plainAnswer } from './agent/plain-answer.ts';
 export { TOOL_RULES, VOICE_RULES } from './agent/prompts.ts';
 export { configureVoiceAgent, DEFAULT_CHAT_MODEL, GOOD_QUANTIZATIONS, getConfig, type VoiceAgentConfig, voiceDebug } from './app/config.ts';
 export { startTalkCost, sttCostUsd, talkCostUsd, ttsCostUsd, voiceCostUsd } from './app/cost.ts';
