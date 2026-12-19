@@ -9,3 +9,6 @@ demo/.cache/
 
 # Test runs
 .vitest/
+
+# Private work notes
+PROGRESS.md

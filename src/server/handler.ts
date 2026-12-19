@@ -42,16 +42,32 @@ export interface VoiceAgentServerOptions {
   allowedModels?: string[];
   /** Largest answer allowed, in tokens. Default 2,400. */
   maxTokens?: number;
-  /** Stop answering after this much OpenRouter spend in one server run (USD). 0 = no cap. */
+  /** Stop answering after this much OpenRouter spend in one server run (USD). Default 5; 0 = no cap. */
   budgetUsd?: number;
-  /** Stop speaking after this many characters in one server run. 0 = no cap. */
+  /** Stop speaking after this many characters in one server run. Default 100,000; 0 = no cap. */
   ttsCharLimit?: number;
+  /**
+   * Who may use the paid routes (chat, stt-token, live-token, tts). Gets the request, so it can check your app's
+   * session cookie or header; return false to refuse with 401. Without it, anyone who can reach the server can
+   * spend your keys, from a script as well as a browser: set it on any site others can reach.
+   */
+  authorize?: (req: Request) => boolean | Promise<boolean>;
+  /** Most paid requests per minute, from everyone together. Default 120; 0 = no cap. */
+  maxRequestsPerMinute?: number;
   /** A folder to save short voice samples in (the play buttons), so each is paid for once. Node only. */
   sampleDir?: string;
   /** Sent to OpenRouter as the app name. */
   appName?: string;
   /** Let other websites call these routes. Off by default: another page could spend your keys. */
   allowCrossSite?: boolean;
+}
+
+function envNumber(env: Record<string, string | undefined>, name: string): number | undefined {
+  const v = env[name]?.trim();
+  if (!v) return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a number of 0 or more, not "${v}".`);
+  return n;
 }
 
 /** Reads the usual environment variables. Pass process.env, or Vite's loadEnv() result. */
@@ -63,8 +79,9 @@ export function optionsFromEnv(env: Record<string, string | undefined>): VoiceAg
     geminiKey: env.GEMINI_API_KEY,
     hearing: env.VOICE_AGENT_HEARING === 'gemini' ? 'gemini' : 'deepgram',
     talking: env.VOICE_AGENT_TALKING === 'live' ? 'live' : 'separate',
-    budgetUsd: Number(env.VOICE_AGENT_BUDGET_USD ?? 0) || 0,
-    ttsCharLimit: Number(env.VOICE_AGENT_TTS_CHAR_LIMIT ?? 0) || 0,
+    budgetUsd: envNumber(env, 'VOICE_AGENT_BUDGET_USD'),
+    ttsCharLimit: envNumber(env, 'VOICE_AGENT_TTS_CHAR_LIMIT'),
+    maxRequestsPerMinute: envNumber(env, 'VOICE_AGENT_RATE_LIMIT'),
     allowedModels: env.VOICE_AGENT_MODELS
       ? env.VOICE_AGENT_MODELS.split(',')
           .map((m) => m.trim())
@@ -133,12 +150,25 @@ export function createVoiceAgentHandler(opts: VoiceAgentServerOptions): VoiceAge
   const allowed = new Set(opts.allowedModels?.length ? opts.allowedModels : [DEFAULT_CHAT_MODEL]);
   const maxTokens = opts.maxTokens ?? 2400;
   const base = (opts.basePath ?? '/api/voice-agent').replace(/\/+$/, '');
+  const budgetUsd = opts.budgetUsd ?? 5;
+  const ttsCharLimit = opts.ttsCharLimit ?? 100_000;
+  const perMinute = opts.maxRequestsPerMinute ?? 120;
   let spent = 0;
   let chars = 0;
+  let recent: number[] = [];
+
+  function tooMany(): boolean {
+    if (!perMinute) return false;
+    const now = Date.now();
+    recent = recent.filter((t) => now - t < 60_000);
+    if (recent.length >= perMinute) return true;
+    recent.push(now);
+    return false;
+  }
 
   async function chat(req: Request): Promise<Response> {
     if (!orKey) return fail(503, 'No OPENROUTER_API_KEY on the server.');
-    if (opts.budgetUsd && spent >= opts.budgetUsd) return fail(402, 'This server reached its AI budget.');
+    if (budgetUsd && spent >= budgetUsd) return fail(402, 'This server reached its AI budget.');
     const body = await readJson<Record<string, unknown>>(req);
     if (!body) return fail(400, 'Bad request body.');
     if (typeof body.model !== 'string' || !(allowed.has('*') || allowed.has(body.model))) return fail(400, 'Model not allowed.');
@@ -186,8 +216,9 @@ export function createVoiceAgentHandler(opts: VoiceAgentServerOptions): VoiceAge
     if (!dgKey) return fail(503, 'No DEEPGRAM_API_KEY on the server.');
     // A voice conversation is starting: open the connections to the speech and answer services now, so the
     // first reply does not also pay for the TLS handshakes (about half a second).
-    if (svKey) void fetch('https://api.sarvam.ai/', { method: 'HEAD' }).catch(() => {});
-    void fetch('https://openrouter.ai/api/v1/models?limit=1', { method: 'HEAD' }).catch(() => {});
+    const warmFailed = (e: unknown) => console.warn('[voice-agent] warming up a connection failed:', e);
+    if (svKey) void fetch('https://api.sarvam.ai/', { method: 'HEAD' }).catch(warmFailed);
+    void fetch('https://openrouter.ai/api/v1/models?limit=1', { method: 'HEAD' }).catch(warmFailed);
     const r = await fetch('https://api.deepgram.com/v1/auth/grant', {
       method: 'POST',
       headers: { authorization: `Token ${dgKey}`, 'content-type': 'application/json' },
@@ -248,7 +279,7 @@ export function createVoiceAgentHandler(opts: VoiceAgentServerOptions): VoiceAge
         });
     }
 
-    if (opts.ttsCharLimit && chars + text.length > opts.ttsCharLimit) return fail(402, 'This server reached its speech limit.');
+    if (ttsCharLimit && chars + text.length > ttsCharLimit) return fail(402, 'This server reached its speech limit.');
     chars += text.length;
     // The page stopped listening: stop paying for the rest. A sample being saved is the exception, since
     // the provider bills it anyway: it is finished and saved, so the next play is free.
@@ -286,7 +317,7 @@ export function createVoiceAgentHandler(opts: VoiceAgentServerOptions): VoiceAge
         await f.writeFile(tmp, new Uint8Array(buf));
         await f.rename(tmp, file);
       })
-      .catch(() => {});
+      .catch((e) => console.error('[voice-agent] could not save a voice sample:', e));
     return new Response(play, { status: 200, headers });
   }
 
@@ -308,6 +339,8 @@ export function createVoiceAgentHandler(opts: VoiceAgentServerOptions): VoiceAge
       });
     if (!opts.allowCrossSite && crossSite(req)) return fail(403, 'Requests from other sites are not allowed.');
     if (req.method !== 'POST') return fail(405, 'POST only.');
+    if (opts.authorize && !(await opts.authorize(req))) return fail(401, 'Not signed in.');
+    if (tooMany()) return fail(429, 'Too many requests: try again in a minute.');
     if (route === 'chat') return chat(req);
     if (route === 'stt-token') return sttToken(req);
     if (route === 'live-token') return liveToken(req);

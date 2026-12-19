@@ -49,8 +49,9 @@ When using `optionsFromEnv(env)` (`src/server/handler.ts`), these environment va
 | `OPENROUTER_API_KEY` | `openrouterKey` | Key for `POST /chat`. |
 | `DEEPGRAM_API_KEY` | `deepgramKey` | Key used by `POST /stt-token` to mint 60 s tokens. |
 | `SARVAM_API_KEY` | `sarvamKey` | Key for `POST /tts`. |
-| `VOICE_AGENT_BUDGET_USD` | `budgetUsd` | Max OpenRouter USD spend per server run (`0` = no cap). Returns HTTP 402 when reached. |
-| `VOICE_AGENT_TTS_CHAR_LIMIT` | `ttsCharLimit` | Max speech characters per server run (`0` = no cap). Returns HTTP 402 when reached. |
+| `VOICE_AGENT_BUDGET_USD` | `budgetUsd` | Max OpenRouter USD spend per server run (default `5`, `0` = no cap). Returns HTTP 402 when reached. |
+| `VOICE_AGENT_TTS_CHAR_LIMIT` | `ttsCharLimit` | Max speech characters per server run (default `100000`, `0` = no cap). Returns HTTP 402 when reached. |
+| `VOICE_AGENT_RATE_LIMIT` | `maxRequestsPerMinute` | Max paid requests per minute from everyone together (default `120`, `0` = no cap). Returns HTTP 429. |
 | `VOICE_AGENT_MODELS` | `allowedModels` | Comma-separated OpenRouter model IDs the server pays for (default: `deepseek/deepseek-v4.1-flash` only). `*` allows any model; set a budget with it. |
 
 In addition, `createVoiceAgentHandler` caps each chat request at `maxTokens` (default `2400`) and each TTS request at 600 characters (`TTS_MAX_CHARS`).
@@ -58,4 +59,5 @@ In addition, `createVoiceAgentHandler` caps each chat request at `maxTokens` (de
 ## Key safety advice
 
 - **Set a spending limit** on each provider key (OpenRouter, Deepgram and Sarvam) in their dashboards so a bug or abuse cannot run up an unbounded bill.
+- **Pass `authorize` on any site others can reach.** The routes refuse other websites, not scripts: without it anyone who finds the URL can spend your keys. The caps above count one server process, so on serverless hosts they are a backstop, not a limit.
 - **Never prefix server keys with `VITE_` or `NEXT_PUBLIC_`**. Keep them on the server so they never reach the browser bundle.

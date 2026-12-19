@@ -526,7 +526,7 @@ export class VoiceSession {
     // A different microphone chosen in the settings mid-conversation: switch to it.
     this.cleanups = [
       subscribe(() => {
-        if (mine()) void listener.useMic(getSettings().micId).catch(() => {});
+        if (mine()) void listener.useMic(getSettings().micId).catch((e) => console.warn('[voice-agent] could not switch the microphone:', e));
       }),
       this.watchOutputs(speaker, mine),
     ];

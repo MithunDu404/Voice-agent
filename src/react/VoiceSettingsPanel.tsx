@@ -45,7 +45,7 @@ function MicPicker({ value, onChange }: { value: string; onChange: (id: string) 
       void md
         .enumerateDevices()
         .then((all) => setMics(all.filter((d) => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default')))
-        .catch(() => {});
+        .catch((e) => console.warn('[voice-agent] could not list the microphones:', e));
     read();
     md.addEventListener?.('devicechange', read);
     return () => md.removeEventListener?.('devicechange', read);
@@ -113,7 +113,7 @@ export function VoiceSettingsPanel({ showKeys = true, showCost = true }: { showK
     // The summary still shows the model's name without the list; prices fill in when it arrives.
     loadChatModels()
       .then((l) => live && setModels(l))
-      .catch(() => {});
+      .catch((e) => console.warn('[voice-agent] could not load the chat models:', e));
     return () => {
       live = false;
     };

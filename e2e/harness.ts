@@ -35,7 +35,7 @@ export async function startDemo(): Promise<Demo> {
   await server.listen();
   const url = server.resolvedUrls!.local[0];
   const status = await fetch(new URL('api/voice-agent/status', url)).then((r) => r.json());
-  expect(status).toEqual({ chat: false, stt: false, tts: false, models: [] });
+  expect(status).toEqual({ chat: false, stt: false, live: false, tts: false, models: [] });
   const browser = await chromium.launch({ args: fakeMicArgs(writeFakeMic()) });
   return {
     url,

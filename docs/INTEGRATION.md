@@ -7,8 +7,9 @@ Step-by-step setup for each host, custom route prefixes, tool design, and troubl
 Install and build the kit, then link it into your app:
 
 ```powershell
-cd C:\PROJECTS\voice-agent; npm install; npm run build
-cd <your app>; npm install C:/PROJECTS/voice-agent
+git clone https://github.com/MithunDu404/Voice-agent.git voice-agent
+cd voice-agent; npm install; npm run build
+cd <your app>; npm install <path to your voice-agent clone>
 ```
 
 Add `voiceAgent()` and `resolve.dedupe` in `vite.config.ts`:

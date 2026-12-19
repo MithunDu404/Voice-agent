@@ -186,4 +186,47 @@ describe('server /tts with Sarvam', () => {
   it('reads SARVAM_API_KEY from the environment', () => {
     expect(optionsFromEnv({ SARVAM_API_KEY: 'x' }).sarvamKey).toBe('x');
   });
+
+  it('reads the limits from the environment, leaves them to the defaults when unset, and refuses a bad value', () => {
+    expect(optionsFromEnv({ VOICE_AGENT_BUDGET_USD: '0', VOICE_AGENT_TTS_CHAR_LIMIT: '500', VOICE_AGENT_RATE_LIMIT: '10' })).toMatchObject({
+      budgetUsd: 0,
+      ttsCharLimit: 500,
+      maxRequestsPerMinute: 10,
+    });
+    expect(optionsFromEnv({}).budgetUsd).toBeUndefined();
+    expect(() => optionsFromEnv({ VOICE_AGENT_BUDGET_USD: 'five' })).toThrow(/VOICE_AGENT_BUDGET_USD/);
+  });
+
+  it('refuses the paid routes when authorize says no, and leaves status open', async () => {
+    const seen: string[] = [];
+    const g = createVoiceAgentHandler({
+      sarvamKey: 'sv',
+      authorize: (req) => {
+        seen.push(new URL(req.url).pathname);
+        return req.headers.get('cookie') === 'session=ok';
+      },
+    });
+    expect((await g(new Request(url('/api/voice-agent/status'))))!.status).toBe(200);
+    expect((await g(post('/api/voice-agent/tts', { text: 'Hi' })))!.status).toBe(401);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array([1, 2])));
+    expect((await g(post('/api/voice-agent/tts', { text: 'Hi' }, { cookie: 'session=ok' })))!.status).toBe(200);
+    expect(seen).toEqual(['/api/voice-agent/tts', '/api/voice-agent/tts']);
+  });
+
+  it('caps paid requests per minute from everyone together', async () => {
+    const g = createVoiceAgentHandler({ maxRequestsPerMinute: 2 });
+    const codes = [];
+    for (let i = 0; i < 3; i++) codes.push((await g(post('/api/voice-agent/tts', { text: 'Hi' })))!.status);
+    expect(codes).toEqual([503, 503, 429]);
+    expect((await g(new Request(url('/api/voice-agent/status'))))!.status).toBe(200);
+  });
+
+  it('stops speaking at 100,000 characters by default', async () => {
+    const g = createVoiceAgentHandler({ sarvamKey: 'sv', maxRequestsPerMinute: 0 });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(new Uint8Array([1])));
+    const text = 'a'.repeat(500);
+    let last = 0;
+    for (let i = 0; i < 201; i++) last = (await g(post('/api/voice-agent/tts', { text })))!.status;
+    expect(last).toBe(402);
+  });
 });

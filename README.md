@@ -21,8 +21,9 @@ Providers: Deepgram (hearing, Nova-3 Multilingual by default), OpenRouter with `
 ## Quick start (Vite + React)
 
 ```powershell
-cd C:\PROJECTS\voice-agent; npm install; npm run build
-cd <your app>; npm install C:/PROJECTS/voice-agent
+git clone https://github.com/MithunDu404/Voice-agent.git voice-agent
+cd voice-agent; npm install; npm run build
+cd <your app>; npm install <path to your voice-agent clone>
 ```
 
 `vite.config.ts`:
@@ -152,7 +153,8 @@ Server options:
 - `openrouterKey`, `deepgramKey`, `sarvamKey`;
 - `basePath`;
 - `allowedModels` (the chat models the server pays for; `['*']` allows any, `VOICE_AGENT_MODELS=*`), `maxTokens` (2400);
-- `budgetUsd`, `ttsCharLimit`;
+- `authorize` (who may use the paid routes; see below), `maxRequestsPerMinute` (120, everyone together; `VOICE_AGENT_RATE_LIMIT`);
+- `budgetUsd` (5), `ttsCharLimit` (100,000): per server run, `0` turns a cap off;
 - `sampleDir`, `appName`, `allowCrossSite` (false).
 
 The routes, under `basePath`:
@@ -165,7 +167,13 @@ The routes, under `basePath`:
 | `POST live-token` | With `talking: 'live'`: a one-use Gemini Live token, locked to the page's instructions and tools and the server's `live` voice, language and thinking. |
 | `POST tts` | Raw 24 kHz PCM from Sarvam, with the chosen model, voice and sound. Only the kit's voices, at most 600 characters. |
 
-Requests from other websites are refused.
+Requests from other websites are refused, but that only stops browsers: anyone can call the routes from a script. On a site others can reach, pass `authorize` so only your signed-in users spend your keys:
+
+```ts
+voiceAgent({ authorize: (req) => isSignedIn(req.headers.get('cookie')) })
+```
+
+Also set a spending limit on each key in the provider's dashboard: the caps above count one server process, and serverless hosts start many.
 
 ## Styling
 

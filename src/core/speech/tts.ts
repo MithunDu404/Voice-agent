@@ -113,7 +113,7 @@ export async function requestSpeech(r: SpeechRequest, signal: AbortSignal): Prom
           ? caches.open(SAMPLE_CACHE).then((c) => c.put(name, new Response(buf, { headers: { 'content-type': 'application/octet-stream' } })))
           : undefined,
       )
-      .catch(() => {});
+      .catch((e) => console.warn('[voice-agent] could not keep a voice sample:', e));
     return new Response(play, { status: res.status, headers: res.headers });
   }
   return res;
