@@ -14,6 +14,7 @@ Drop-in voice agent kit for web apps: TypeScript, ESM only, zero runtime depende
 - `npm run check` (all of the above except lint)
 - `npm run lint`, `npm run lint:fix` (Biome through its WebAssembly build, `scripts/lint.mjs`; `npm run lint:native` uses `biome.exe`)
 - `npm run demo` (http://localhost:5199)
+- `npm run media` (redraws the README's GIF and screenshots in `docs/media` from the mocked demo; needs `ffmpeg`)
 
 ## Gotchas
 
@@ -28,4 +29,5 @@ Drop-in voice agent kit for web apps: TypeScript, ESM only, zero runtime depende
 - Sarvam's stream endpoint takes `language_code` (not `target_language_code`). Deepgram Flux (`/v2/listen`) closes the socket on `KeepAlive` or `Finalize`.
 - The demo stores settings under `voice-agent-demo` (its `storageKey`), not `voice-agent`.
 - e2e screenshots of the settings land in `.cache/screens/`.
+- `README.md` is the landing page; the full API reference is `docs/API.md`, dev commands and layout are `CONTRIBUTING.md`.
 - Line endings are LF (`.gitattributes`, Biome).

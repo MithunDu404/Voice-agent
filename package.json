@@ -56,6 +56,7 @@
     "check:package": "npm run build && publint && attw --pack . --profile esm-only --exclude-entrypoints ./styles.css",
     "check": "npm run typecheck && npm test && npm run check:package && vitest run --project e2e",
     "demo": "npm run build && npm run dev -w demo",
+    "media": "npm run build && vitest run --project media",
     "install-skill": "node scripts/install-skill.mjs",
     "clean": "node scripts/clean.mjs",
     "lint:native": "biome check ."
