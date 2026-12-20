@@ -33,24 +33,14 @@ Most voice SDKs give you a voice. This kit gives your app a voice **that can act
 ## How it works
 
 ```mermaid
-flowchart LR
-  subgraph page["Your web app, in the browser"]
-    mic["Microphone"] --> gate["Speech gate<br/>sends only speech"]
-    agent["Agent loop<br/>runs your tools"]
-    speaker["Speaker<br/>plays each sentence"]
-  end
-  subgraph server["Your server: the keys stay here"]
-    token["/stt-token"]
-    chat["/chat"]
-    tts["/tts"]
-  end
-  token -.->|60 s token| gate
-  gate -->|audio over WebSocket| stt(["Deepgram<br/>or Gemini"])
-  stt -->|words| agent
-  agent -->|question and tools| chat --> llm(["OpenRouter<br/>any model"])
-  llm -->|"streamed answer<br/>and tool calls"| agent
-  agent -->|one sentence| tts --> voice(["Sarvam Bulbul"])
-  voice -->|audio| speaker
+flowchart TD
+  A["🎙️ You speak"] --> B["Speech gate, in the page<br/>only speech leaves it"]
+  B -->|"audio, straight from the browser"| C(["Deepgram or Gemini<br/>speech to text"])
+  C -->|"words"| D["Agent loop, in the page"]
+  D <-->|"tool calls and results"| T["Your app's own functions"]
+  D <-->|"through your server's /chat"| E(["OpenRouter<br/>any model"])
+  D -->|"each sentence as it is written,<br/>through /tts"| F(["Sarvam Bulbul<br/>text to speech"])
+  F --> G["🔊 The agent speaks<br/>talk over it to interrupt"]
 ```
 
 The microphone streams straight to the speech service, with no hop through your server. The model's answer streams back through your server, and each finished sentence goes to the voice while the next one is still being written. That overlap is where the speed comes from. [PIPELINE.md](docs/PIPELINE.md) walks through each stage and its timings.
